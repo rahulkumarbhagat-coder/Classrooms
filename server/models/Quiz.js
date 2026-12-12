@@ -47,9 +47,22 @@ const quizSchema = new mongoose.Schema({
       enum: ['active', 'draft', 'closed'],
       default: 'draft'
     },
+    // Who made the quiz. Older quizzes don't have it; for those, ownership falls back to the classroom's teachers.
+    createdBy: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'User',
+        index: true
+    },
+    // Minutes allowed per attempt. When unset, one minute per question (minimum two).
+    timeLimit: {
+        type: Number,
+        min: 1,
+        max: 300
+    },
     classroom: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'Classroom',
+        index: true,
         // Only required if type is 'classroom'
         required: function() {
           return this.isInClassroom === true;

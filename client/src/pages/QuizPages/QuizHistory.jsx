@@ -1,71 +1,106 @@
-import React, { useEffect, useState } from "react";
-import { useAuth } from "../../utils/authUtils";
+import { useMemo } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
+import { motion } from 'framer-motion'
+import { Award, ChartColumn, CircleCheck, CircleX, History, KeyRound, Trophy } from 'lucide-react'
+import { useAuth } from '../../utils/authUtils'
+import { useClassroom } from '../../utils/classroomUtils'
+import quizStore from '../../store/quizStore'
+import useDocumentTitle from '../../hooks/useDocumentTitle'
+import { formatDateTime } from '../../utils/format'
+import { averagePercent, getMyResults, getQuestionCount, resultPercent } from '../../utils/quiz'
+import { getClassTheme } from '../../utils/classTheme'
+import PageHeader from '../../components/ui/PageHeader'
+import StatCard from '../../components/ui/StatCard'
+import EmptyState from '../../components/ui/EmptyState'
+import { Skeleton } from '../../components/ui/Skeletons'
+import { fadeUp, stagger } from '../../components/ui/motion'
 
+const badgeTone = (pct) => (pct >= 75 ? 'bg-brand-100 text-brand-800' : pct >= 50 ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-700')
+
+/**
+ * Every attempt this student has made. Built from the quizzes in their classes
+ * (each carries its `results`), so it's always in sync with the dashboard.
+ */
 const QuizHistory = () => {
-  const { userData } = useAuth();
-  const BASE_URL = import.meta.env.VITE_BACKEND_URL || "http://localhost:5000";
-  const [userQuiz, setUserQuiz] = useState([]);
-  const getUserQuiz = async () => {
-    const token = await userData.user.getIdToken();
-    const response = await fetch(`${BASE_URL}/quiz/get-user-quiz`, {
-      method: "GET",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-    });
-    const userQuiz = await response.json();
-    setUserQuiz((prev) => [...prev, userQuiz]);
-    console.log(userQuiz);
-  };
+  useDocumentTitle('Quiz history')
+  const { userData } = useAuth()
+  const { classroomData } = useClassroom()
+  const navigate = useNavigate()
 
-  useEffect(() => {
-    getUserQuiz();
-  }, [userData]);
+  const history = useMemo(
+    () =>
+      classroomData.classrooms
+        .flatMap((classroom) =>
+          (classroom.quizzes ?? []).flatMap((quiz) => getMyResults(quiz, userData.mongoId).map((entry) => ({ quiz, classroom, entry }))),
+        )
+        .sort((a, b) => new Date(b.entry.completedAt || 0) - new Date(a.entry.completedAt || 0)),
+    [classroomData.classrooms, userData.mongoId],
+  )
+
+  const entries = history.map((h) => h.entry)
+  const best = entries.length ? Math.max(...entries.map(resultPercent)) : 0
+
+  const review = ({ quiz, entry }) => {
+    quizStore.getState().newQuiz(quiz)
+    quizStore.getState().newResults(entry.result)
+    navigate('/display-result')
+  }
 
   return (
-    <div className="w-full max-h-[100vh] flex flex-col items-end">
-      <div className="w-full md:w-[77%]">
-        <div className="p-6 flex flex-col gap-6">
-          <h2 className="text-2xl font-semibold mb-2">Your Quizzes</h2>
-          <div className="bg-white p-6 rounded-xl shadow-md flex flex-col min-h-40">
-            {!userQuiz.length > 0 ? (
-              <div className="w-20 h-20 self-center border-4 border-white whitespace-nowrap"><p>No Quiz Available</p></div>
-            ) : (
-              <>
-                {userQuiz?.map((quiz, index) => (
-                  <div key={index} className="flex flex-col gap-2 text-left">
-                    <div className="flex flex-col md:flex-row items-center space-x-2 mb-2">
-                      <h3 className="text-lg font-semibold cursor-pointer">
-                        <span className="text-gray-500 mr-1">⏺</span>
-                        {quiz?.generatedQuiz?.quiz_details?.topic}
-                      </h3>
-                      <p>
-                        {quiz?.generatedQuiz?.quiz_details?.difficulty}{" "}
-                        Difficulty |
-                      </p>
-                      <p>
-                        {quiz?.generatedQuiz?.quiz_details?.number_of_questions}{" "}
-                        Questions |
-                      </p>
-                      <p>Type : {quiz?.generatedQuiz?.quiz_details?.type}</p>
-                    </div>
+    <>
+      <PageHeader back="/" eyebrow="Your progress" title="Quiz history" subtitle="Every quiz you’ve taken, newest first." />
 
-                    <p className="text-gray-600">Math 101</p>
-                    <div className="flex items-center text-gray-500 text-sm mt-2">
-                      <span className="mr-4">📅 Due: January 2, 2025</span>
-                      <span>⏳ 20 min</span>
-                    </div>
-                    <hr className="text-gray-400 my-3" />
-                  </div>
-                ))}
-              </>
-            )}
-          </div>
+      {!classroomData.loaded ? (
+        <div className="space-y-3">
+          {[0, 1, 2].map((i) => <Skeleton key={i} className="h-24" />)}
         </div>
-      </div>
-    </div>
-  );
-};
+      ) : history.length === 0 ? (
+        <EmptyState icon={History} title="No quizzes taken yet" description="Once you finish a quiz, your score and answers will show up here.">
+          <Link to="/" className="btn btn-primary">See available quizzes</Link>
+          <Link to="/join-classroom" className="btn btn-outline"><KeyRound size={17} /> Join a class</Link>
+        </EmptyState>
+      ) : (
+        <>
+          <motion.div variants={stagger} initial="hidden" animate="show" className="mb-8 grid grid-cols-2 gap-3 md:gap-4 lg:grid-cols-3">
+            <StatCard icon={Award} label="Attempts" value={history.length} tone="sky" />
+            <StatCard icon={ChartColumn} label="Average score" value={`${averagePercent(entries)}%`} tone="brand" />
+            <StatCard icon={Trophy} label="Best score" value={`${best}%`} tone="amber" />
+          </motion.div>
 
-export default QuizHistory;
+          <motion.ul variants={stagger} initial="hidden" animate="show" className="space-y-3">
+            {history.map(({ quiz, classroom, entry }, i) => {
+              const pct = resultPercent(entry)
+              const canReview = Array.isArray(entry.result?.quizResults)
+              return (
+                <motion.li key={`${quiz._id}-${entry.completedAt}-${i}`} variants={fadeUp} className="card card-interactive flex flex-col gap-4 p-4 sm:flex-row sm:items-center md:p-5">
+                  <div className="flex min-w-0 flex-1 items-center gap-4">
+                    <span className={`grid size-14 shrink-0 place-items-center rounded-2xl text-lg font-extrabold tabular-nums ${badgeTone(pct)}`}>{pct}%</span>
+                    <div className="min-w-0">
+                      <h2 className="line-clamp-1 text-base font-bold">{quiz.title || 'Untitled quiz'}</h2>
+                      <p className="mt-0.5 flex min-w-0 items-center gap-1.5 text-sm text-ink-500">
+                        <span className={`size-2 shrink-0 rounded-full ${getClassTheme(classroom._id).dot}`} aria-hidden="true" />
+                        <span className="truncate">{classroom.name}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="shrink-0">{formatDateTime(entry.completedAt)}</span>
+                      </p>
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        <span className="chip chip-brand"><CircleCheck size={13} /> {entry.result?.correct ?? 0} correct</span>
+                        <span className="chip chip-rose"><CircleX size={13} /> {entry.result?.inCorrect ?? 0} incorrect</span>
+                        <span className="chip">{getQuestionCount(quiz)} questions</span>
+                      </div>
+                    </div>
+                  </div>
+                  <button type="button" onClick={() => review({ quiz, entry })} disabled={!canReview} className="btn btn-outline sm:shrink-0">
+                    Review answers
+                  </button>
+                </motion.li>
+              )
+            })}
+          </motion.ul>
+        </>
+      )}
+    </>
+  )
+}
+
+export default QuizHistory

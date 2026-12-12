@@ -1,233 +1,159 @@
-import { useState, useEffect } from "react";
-import { AuthContext } from "../utils/authUtils";
-import { auth } from '../firebase/config';
-import { onAuthStateChanged, signInWithEmailAndPassword, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+} from 'firebase/auth'
+import { auth } from '../firebase/config'
+import { AuthContext } from '../utils/authUtils'
+import quizStore from '../store/quizStore'
 
-// eslint-disable-next-line react/prop-types
+const BASE_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
+
+const EMPTY_PROFILE = {
+  firstName: '',
+  lastName: '',
+  email: '',
+  isTeacher: false,
+  classrooms: [],
+  quizzes: [],
+  mongoId: null,
+}
+
+/** Loads the user's profile (name, role, ...) from our own backend. */
+const fetchUserFromBackend = async (user) => {
+  if (!user) return null
+  try {
+    const response = await fetch(`${BASE_URL}/auth/user`, {
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${await user.getIdToken()}` },
+    })
+    if (!response.ok) return null
+    return await response.json()
+  } catch (error) {
+    console.error('Error fetching user data:', error)
+    return null
+  }
+}
+
+const profileFrom = (info) => ({
+  firstName: info.firstName,
+  lastName: info.lastName,
+  email: info.email,
+  isTeacher: info.isTeacher,
+  classrooms: info.classrooms ?? [],
+  quizzes: info.quizzes ?? [],
+  mongoId: info._id ?? null,
+})
+
 export const AuthProvider = ({ children }) => {
-    if (children === undefined) {
-        throw new Error('AuthProvider requires a children prop');
+  const [userData, setUserData] = useState({
+    user: null,
+    loading: true,
+    ...EMPTY_PROFILE,
+    showTypeModal: false,
+  })
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
+      if (!currentUser) {
+        setUserData((prev) => ({ ...prev, user: null, loading: false }))
+        return
+      }
+      const info = await fetchUserFromBackend(currentUser)
+      setUserData((prev) => ({
+        ...prev,
+        ...(info ? profileFrom(info) : {}),
+        user: currentUser,
+        loading: false,
+      }))
+    })
+    return () => unsubscribe()
+  }, [])
+
+  const handleLogin = async (email, password) => {
+    setUserData((prev) => ({ ...prev, loading: true }))
+    try {
+      const credential = await signInWithEmailAndPassword(auth, email, password)
+      setUserData((prev) => ({ ...prev, user: credential.user }))
+      window.location.href = '/'
+    } catch (error) {
+      console.error('Login error:', error)
+      throw error
+    } finally {
+      setUserData((prev) => ({ ...prev, loading: false }))
     }
+  }
 
-    const BASE_URL = import.meta.env.VITE_BACKEND_URL || "http://localhost:5000";
+  const signInWithGoogle = async () => {
+    setUserData((prev) => ({ ...prev, loading: true }))
+    try {
+      const result = await signInWithPopup(auth, new GoogleAuthProvider())
+      const user = result.user
+      const info = await fetchUserFromBackend(user)
 
-    const [userData, setUserData] = useState({
-        user: null,
-        loading: true,
-        firstName: '',
-        lastName: '',
-        email: '',
-        isTeacher: false,
-        classrooms: [],
-        quizzes: [],
-        showAccountTypeModal: false
-    });
-
-    const fetchUserFromBackend = async (user) => {
-        if (!user) return null;
-
-        try {
-            const response = await fetch(`${BASE_URL}/auth/user`, {
-                method: 'GET',
-                headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${await user.getIdToken()}`,
-                },
-            });
-
-            if (!response.ok) {
-                console.log("User not found");
-                return null;
-            }
-
-            const userInfo = await response.json();
-            return userInfo;
-        } catch (error) {
-            console.error("Error fetching user data:", error);
-            return null;
-        }
+      if (info) {
+        setUserData({ user, loading: false, ...profileFrom(info), showTypeModal: false })
+        window.location.href = '/'
+      } else {
+        // First time with Google: ask whether they are a teacher or a student.
+        setUserData((prev) => ({ ...prev, user, email: user.email, loading: false, showTypeModal: true }))
+      }
+    } catch (error) {
+      console.error('Google login error:', error)
+      setUserData((prev) => ({ ...prev, loading: false }))
+      throw error
     }
+  }
 
-    useEffect(() => {
-        const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
-            console.log('UseEffect');
-            if (!currentUser) {
-                setUserData(prev => ({
-                    ...prev,
-                    user: null,
-                    loading: false
-                }));
-                return;
-            }
-            
-            const user = await fetchUserFromBackend(currentUser);
-            if (user) {
-                setUserData(prev => ({
-                    ...prev,
-                    user: currentUser,
-                    firstName: user.firstName,
-                    lastName: user.lastName,
-                    email: user.email,
-                    isTeacher: user.isTeacher,
-                    classrooms: user.classrooms,
-                    quizzes: user.quizzes,
-                    loading: false
-                }));
-            } else {
-                setUserData(prev => ({
-                    ...prev,
-                    user: currentUser,
-                    loading: false
-                }));
-            }
-        });
-    
-        return () => unsubscribe();
-    }, []);
+  const handleAccountSelection = async (isTeacher) => {
+    setUserData((prev) => ({ ...prev, loading: true }))
+    try {
+      const user = userData.user
+      const [firstName, ...rest] = (user.displayName || user.email.split('@')[0]).trim().split(/\s+/)
+      const userInfo = {
+        uid: user.uid,
+        email: user.email,
+        firstName,
+        // The backend requires a last name; Google accounts don't always have one.
+        lastName: rest.join(' ') || '-',
+        isTeacher,
+      }
 
-    const handleLogin = async (email, password) => {
-        setUserData(prev => ({
-            ...prev,
-            loading: true
-        }));
-        try {
-            const user = await signInWithEmailAndPassword(auth,email,password);
-                setUserData(prev => ({
-                    ...prev,
-                    user: user.user 
-                }));
-                window.location.href = '/';
-        } catch(error) {
-            console.error('Login error:', error);
-            throw error;
-        } finally {
-            setUserData(prev => ({
-                ...prev,
-                loading: false
-            }));
-        }
-    };
+      const response = await fetch(`${BASE_URL}/auth/new-user`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${await user.getIdToken()}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(userInfo),
+      })
+      if (!response.ok) throw new Error('Could not create your account. Please try again.')
 
-    const signInWithGoogle = async () => {
-        setUserData(prev => ({
-            ...prev,
-            loading: true
-        }));
-
-        try {
-            const provider = new GoogleAuthProvider();
-            const result = await signInWithPopup(auth, provider);
-            const user = result.user;
-
-            const userInfo = await fetchUserFromBackend(user);
-            
-            if (userInfo) {
-                // User exists in backend
-                setUserData({
-                    user: user,
-                    loading: false,
-                    firstName: userInfo.firstName,
-                    lastName: userInfo.lastName,
-                    email: userInfo.email,
-                    isTeacher: userInfo.isTeacher,
-                    classrooms: userInfo.classrooms,
-                    quizzes: userInfo.quizzes,
-                    showTypeModal: false
-                });
-                
-                window.location.href = '/';
-            } else {
-                // User doesn't exist in backend, show type modal
-                setUserData(prev => ({
-                    ...prev,
-                    user: user,
-                    email: user.email,
-                    loading: false,
-                    showTypeModal: true
-                }));
-            }
-        } catch(error) {
-            console.error('Google login error:', error);
-            setUserData(prev => ({
-                ...prev,
-                loading: false
-            }));
-        } 
-    };
-
-    const handleAccountSelection = async (isTeacher) => {
-        setUserData(prev => ({
-            ...prev,
-            loading: true
-        }));
-
-        try {
-            const user = userData.user;
-            const userInfo = {
-                uid: user.uid,
-                email: user.email,
-                firstName: user.displayName.split(' ')[0] || '',
-                lastName: user.displayName.split(' ')[1] || '',
-                isTeacher: isTeacher
-            };
-
-            const token = await user.getIdToken();
-
-            const response = await fetch(`${BASE_URL}/auth/new-user`, {
-                method: 'POST',
-                headers: {
-                    'Authorization': `Bearer ${token}`,
-                    'Content-Type': 'application/json',
-                },
-                body: JSON.stringify(userInfo)
-            });
-
-            if (!response.ok) {
-                console.error('Error registering user');
-                return;
-            }
-
-            const data = await response.json();
-            setUserData(prev => ({
-                ...prev,
-                firstName: data.firstName,
-                lastName: data.lastName,
-                isTeacher: data.isTeacher,
-                loading: false,
-                showTypeModal: false
-            }));
-            window.location.href = '/';
-        } catch(error) {
-            console.error('Account selection error:', error);
-            setUserData(prev => ({
-                ...prev,
-                loading: false
-            }));
-        }
+      const data = await response.json()
+      setUserData((prev) => ({ ...prev, ...profileFrom(data), loading: false, showTypeModal: false }))
+      window.location.href = '/'
+    } catch (error) {
+      console.error('Account selection error:', error)
+      setUserData((prev) => ({ ...prev, loading: false }))
+      throw error
     }
+  }
 
-    const handleLogout = () => {
-        signOut(auth).then(() => {
-            setUserData(prev => ({
-                ...prev,
-                user: null,
-                firstName: '',
-                lastName: '',
-                email: '',
-                isTeacher: false,
-                classrooms: [],
-                quizzes: [],
-                showAccountTypeModal: false
-            }));
-            window.location.href = '/login';
-        }).catch((error) => {
-            console.error('Logout error:', error);
-        });
-    }
+  const handleLogout = useCallback(() => {
+    signOut(auth)
+      .then(() => {
+        quizStore.getState().reset()
+        setUserData({ user: null, loading: false, ...EMPTY_PROFILE, showTypeModal: false })
+        window.location.href = '/login'
+      })
+      .catch((error) => console.error('Logout error:', error))
+  }, [])
 
-    return (
-        <AuthContext.Provider value={{ userData, setUserData, handleLogin, handleLogout, signInWithGoogle, handleAccountSelection }}>
-            {children}
-        </AuthContext.Provider>
-    );
-};
+  const value = useMemo(
+    () => ({ userData, setUserData, handleLogin, handleLogout, signInWithGoogle, handleAccountSelection }),
+    // The handlers only read `userData`, so they stay correct as long as we rebuild when it changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [userData, handleLogout],
+  )
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
+}

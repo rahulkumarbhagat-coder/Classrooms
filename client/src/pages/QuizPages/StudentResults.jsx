@@ -1,73 +1,145 @@
-import React, { useState } from "react";
-import quizStore from "../../store/quizStore";
-import Header from '../../components/Header'
-import { Link } from "react-router-dom";
+import { useState } from 'react'
+import { Link } from 'react-router-dom'
+import { motion } from 'framer-motion'
+import { Award, CircleCheck, CircleX, ClipboardList, Eye, History, Home, ListChecks, Medal, Sprout, Trophy } from 'lucide-react'
+import quizStore from '../../store/quizStore'
+import { useAuth } from '../../utils/authUtils'
+import useDocumentTitle from '../../hooks/useDocumentTitle'
+import { cleanAnswer, getQuestions, isMcq, isTrueFalse } from '../../utils/quiz'
+import PageHeader from '../../components/ui/PageHeader'
+import ProgressRing from '../../components/ui/ProgressRing'
+import EmptyState from '../../components/ui/EmptyState'
+import { fadeUp, stagger } from '../../components/ui/motion'
+
+const TIERS = [
+  { min: 80, icon: Trophy, title: 'Outstanding work!', text: 'You really know this material.', tone: 'bg-brand-100 text-brand-700' },
+  { min: 50, icon: Medal, title: 'Nice effort!', text: 'You’re on the right track. Review what you missed.', tone: 'bg-amber-100 text-amber-700' },
+  { min: 0, icon: Sprout, title: 'Keep practising', text: 'Every attempt helps. Check the answers below and try again.', tone: 'bg-sky-100 text-sky-700' },
+]
+
+const FILTERS = [
+  { id: 'all', label: 'All' },
+  { id: 'wrong', label: 'Incorrect' },
+  { id: 'right', label: 'Correct' },
+]
 
 const QuizResults = () => {
-  const quizData = quizStore((state) => state.quizData)
-  const result = quizStore((state) => state.quizResults);
-  const [showResult, setShowResult] = useState(true)
+  useDocumentTitle('Your results')
+  const { userData } = useAuth()
+  const quizData = quizStore((s) => s.quizData)
+  const result = quizStore((s) => s.quizResults)
+  const [filter, setFilter] = useState('all')
+
+  if (!result?.quizResults) {
+    return (
+      <EmptyState icon={ClipboardList} title="No result to show" description="Finish a quiz to see your score and a review of every answer here.">
+        <Link to="/" className="btn btn-primary"><Home size={18} /> Back to dashboard</Link>
+      </EmptyState>
+    )
+  }
+
+  const correct = result.correct ?? result.quizResults.filter((r) => r.isCorrect).length
+  const total = result.quizResults.length
+  const pct = total ? Math.round((correct / total) * 100) : 0
+  const tier = TIERS.find((t) => pct >= t.min)
+  const TierIcon = tier.icon
+  const questions = getQuestions(quizData)
+
+  const correctAnswerFor = (text) => {
+    const q = questions.find((item) => item.question_text === text)
+    if (!q) return ''
+    if (isMcq(q)) return q.answer
+    if (isTrueFalse(q)) return cleanAnswer(q.answer)
+    return q.answer || q.sample_answer || ''
+  }
+
+  const shown = result.quizResults.filter((r) => (filter === 'all' ? true : filter === 'right' ? r.isCorrect : !r.isCorrect))
 
   return (
-    <div className='w-full max-h-[100vh] flex flex-col items-end'>
-      <div className="w-full md:w-[77%]">
-        <div className="p-2 md:p-6 flex flex-col gap-6 bg-gray-300 text-gray-900">
+    <>
+      <PageHeader back="/" eyebrow={userData.isTeacher ? 'Preview result' : 'Quiz result'} title={quizData?.title || 'Your results'} />
 
-      {/* Main Content */}
-      {result ? <div>
-      {/* Profile and Breadcrumbs */}
-      <Header/>
+      {result.pendingReview > 0 && (
+        <p role="status" className="mb-4 rounded-2xl bg-amber-50 px-4 py-3 text-sm font-medium text-amber-800">
+          {result.pendingReview} written {result.pendingReview === 1 ? 'answer' : 'answers'} couldn’t be marked automatically just now, so {result.pendingReview === 1 ? 'it is' : 'they are'} counted as incorrect for the moment. Your teacher can review {result.pendingReview === 1 ? 'it' : 'them'}.
+        </p>
+      )}
 
-        <div className="flex text-gray-500 my-3">
-          <div><Link to={'/display-my-quiz'}><p>Quiz history</p></Link></div>
-          <div><Link to={'/display-all-result'}><p> / Quiz results</p></Link></div>
+      <motion.section variants={fadeUp} initial="hidden" animate="show" className="card relative overflow-hidden p-5 md:p-8">
+        <span className="absolute -right-20 -top-24 size-72 rounded-full bg-brand-100/70 blur-3xl" aria-hidden="true" />
+        <div className="relative grid items-center gap-6 md:grid-cols-[auto_1fr] md:gap-10">
+          <ProgressRing value={pct} label={result.score} className="mx-auto" />
+          <div className="text-center md:text-left">
+            <span className={`mx-auto mb-3 grid size-12 place-items-center rounded-2xl md:mx-0 ${tier.tone}`}><TierIcon size={24} /></span>
+            <h2 className="text-h1">{tier.title}</h2>
+            <p className="mt-1.5 text-ink-500">{tier.text}</p>
+
+            <div className="mt-5 flex flex-wrap justify-center gap-2.5 md:justify-start">
+              <span className="chip chip-amber !px-3.5 !py-1.5 !text-sm"><ListChecks size={15} /> {total} questions</span>
+              <span className="chip chip-brand !px-3.5 !py-1.5 !text-sm"><CircleCheck size={15} /> {correct} correct</span>
+              <span className="chip chip-rose !px-3.5 !py-1.5 !text-sm"><CircleX size={15} /> {total - correct} incorrect</span>
+            </div>
+
+            <div className="mt-6 flex flex-col gap-2.5 sm:flex-row sm:justify-center md:justify-start">
+              <Link to="/" className="btn btn-primary"><Home size={17} /> Back to dashboard</Link>
+              {userData.isTeacher ? (
+                <span className="chip chip-amber self-center"><Eye size={13} /> Preview: not saved</span>
+              ) : (
+                <Link to="/display-my-quiz" className="btn btn-outline"><History size={17} /> Quiz history</Link>
+              )}
+            </div>
           </div>
-          
+        </div>
+      </motion.section>
 
-      <main className="p-4 md:p-8 bg-white shadow-md rounded-3xl">
-        <div className="rounded-4xl">
-          <h3 className="text-lg text-left font-bold mb-4 text-gray-700">Answers Reviews</h3>
-          <div className="space-y-4 mt-4">
-            {result?.quizResults?.map((res, index) => (
-              <div key={index} className="bg-green-100 p-3 md:p-6 rounded-xl border border-[#51CA58] shadow-md flex flex-col">
-                <div className="flex gap-3 md:w-[80%] justify-start self-center mb-4">
-                  {res.isCorrect?<img src="Group 26.svg" alt="" />:<p className="text-lg">❌</p>}
-                  <p className="font-medium text-left">{res.question}</p>
-                </div>
-                <div className="flex flex-col items-start gap-5 ml-10">
-                <p className="text-sm text-gray-700">Your answer: <span className="font-semibold">{res.userAnswer}</span></p>
-                {!res.isCorrect && <p className="text-sm text-gray-700">Correct answer: <span className="font-semibold">
-                  {quizData?.generatedQuiz?.quiz_questions.find((question)=>question.question_text === res.question)?.answer
-                  }</span></p>}
-                </div>
-              </div>
+      <section className="mt-8" aria-labelledby="review-heading">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <h2 id="review-heading" className="text-h2 flex items-center gap-2.5"><Award size={22} className="text-brand-600" /> Answer review</h2>
+          <div role="group" aria-label="Filter answers" className="inline-flex rounded-xl bg-ink-100 p-1">
+            {FILTERS.map(({ id, label }) => (
+              <button key={id} type="button" aria-pressed={filter === id} onClick={() => setFilter(id)} className={`min-h-9 rounded-lg px-3.5 text-sm font-semibold transition-colors ${filter === id ? 'bg-white text-ink-900 shadow-card' : 'text-ink-500 hover:text-ink-800'}`}>
+                {label}
+              </button>
             ))}
           </div>
         </div>
-      </main>
-      </div>: <p>Loading...</p>}
-      
-      
-      {/* Results Popup */}
-      
-      {showResult && <div className="fixed inset-0 flex items-center justify-center backdrop-blur-xs">
-        <div className="bg-white text-black p-4 rounded-3xl shadow-lg w-[95%] md:w-[40%] lg:w-[30%] relative flex flex-col items-center">
-          <button onClick={()=> setShowResult(false)} className="absolute top-2 right-2 shadow-gray-700 shadow-2xl p-2 rounded-full font-bold">✕</button>
-          <div className="text-6xl"><img src="military-medal.svg" alt="medal" /></div>
-          <h3 className="text-lg font-bold mt-4">Great Job!</h3>
-          <p className="text-gray-600 font-bold mt-1">Your score</p>
-          <p className="text-3xl font-bold">{result.score}</p>
-          <div className="flex justify-center gap-2 mt-6 w-full px-4">
-            <div className="bg-yellow-400 px-2 lg:px-3 py-2 shadow-2xl rounded-lg text-white font-medium">{quizData?.generatedQuiz?.quiz_details?.number_of_questions} Questions</div>
-            <div className="bg-green-500 px-2 lg:px-3 py-2 shadow-2xl rounded-lg text-white font-medium">{result.correct} Correct</div>
-            <div className="bg-red-500 px-2 lg:px-3 py-2 shadow-2xl rounded-lg text-white font-medium">{result.inCorrect} Incorrect</div>
-          </div>
-        </div>
-      </div>}
-    </div>
-    </div>
-    </div>
-  );
-};
 
-export default QuizResults;
+        {shown.length === 0 ? (
+          <EmptyState icon={filter === 'wrong' ? Trophy : ClipboardList} title={filter === 'wrong' ? 'Nothing incorrect!' : 'Nothing to show'} description={filter === 'wrong' ? 'You got every question right.' : undefined} />
+        ) : (
+          <motion.ol key={filter} variants={stagger} initial="hidden" animate="show" className="space-y-3">
+            {shown.map((res, i) => {
+              const answer = res.correctAnswer || correctAnswerFor(res.question)
+              return (
+                <motion.li key={`${res.question}-${i}`} variants={fadeUp} className={`card border-l-4 p-4 md:p-5 ${res.isCorrect ? 'border-l-brand-500' : 'border-l-rose-500'}`}>
+                  <div className="flex items-start gap-3.5">
+                    <span className={`mt-0.5 grid size-8 shrink-0 place-items-center rounded-full ${res.isCorrect ? 'bg-brand-100 text-brand-700' : 'bg-rose-100 text-rose-600'}`}>
+                      {res.isCorrect ? <CircleCheck size={18} /> : <CircleX size={18} />}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="break-words font-semibold leading-snug">{res.question}</p>
+                      <dl className="mt-3 space-y-2 text-sm">
+                        <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
+                          <dt className="w-28 shrink-0 font-semibold text-ink-500">Your answer</dt>
+                          <dd className="min-w-0 break-words font-medium">{String(res.userAnswer || '').trim() || <span className="text-ink-400">Not answered</span>}</dd>
+                        </div>
+                        {!res.isCorrect && answer && (
+                          <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
+                            <dt className="w-28 shrink-0 font-semibold text-ink-500">Correct answer</dt>
+                            <dd className="min-w-0 break-words font-semibold text-brand-700">{answer}</dd>
+                          </div>
+                        )}
+                      </dl>
+                    </div>
+                  </div>
+                </motion.li>
+              )
+            })}
+          </motion.ol>
+        )}
+      </section>
+    </>
+  )
+}
+
+export default QuizResults

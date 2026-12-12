@@ -1,600 +1,474 @@
-import { useState, useEffect } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
-import { useClassroom } from '../../utils/classroomUtils';
-import { useAuth } from '../../utils/authUtils';
-import { Link } from 'react-router-dom';
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { motion } from 'framer-motion'
+import {
+  Calendar,
+  Check,
+  ChevronLeft,
+  ClipboardList,
+  Copy,
+  LayoutDashboard,
+  LoaderCircle,
+  Plus,
+  RefreshCw,
+  Settings,
+  Sparkles,
+  Trash2,
+  Users,
+  ChartColumn,
+} from 'lucide-react'
+import { useClassroom } from '../../utils/classroomUtils'
+import { useAuth } from '../../utils/authUtils'
+import quizStore from '../../store/quizStore'
+import useQuizActions from '../../hooks/useQuizActions'
+import useDocumentTitle from '../../hooks/useDocumentTitle'
+import { getClassTheme } from '../../utils/classTheme'
+import { formatDate } from '../../utils/format'
+import { averagePercent, getAvailability, getMyResults, resultPercent } from '../../utils/quiz'
+import { computeStudentStats } from '../../utils/stats'
+import StudentList from '../../components/StudentList'
+import QuizCard from '../../components/cards/QuizCard'
+import StudentQuizCard from '../../components/cards/StudentQuizCard'
+import EmptyState from '../../components/ui/EmptyState'
+import Field from '../../components/ui/Field'
+import StatCard from '../../components/ui/StatCard'
+import { PageSkeleton, Skeleton } from '../../components/ui/Skeletons'
+import { useToast } from '../../components/ui/toastContext'
+import { useConfirm } from '../../components/ui/confirmContext'
+import { stagger } from '../../components/ui/motion'
+
+const BASE_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
+const GRADES = ['Elementary', 'Middle School', 'High School', 'College']
+
+function InviteCode({ code, onRegenerate, regenerating, large = false }) {
+  const toast = useToast()
+  const [copied, setCopied] = useState(false)
+  const timer = useRef(null)
+  useEffect(() => () => clearTimeout(timer.current), [])
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(code)
+      setCopied(true)
+      clearTimeout(timer.current)
+      timer.current = setTimeout(() => setCopied(false), 2000)
+    } catch {
+      toast.error('Couldn’t copy automatically. Select the code and copy it manually.')
+    }
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-2.5">
+      <span
+        className={`rounded-xl bg-ink-900 px-4 font-mono font-bold tracking-[0.3em] text-white ${large ? 'py-3 text-2xl' : 'py-2 text-lg'}`}
+        aria-label={`Invite code ${code.split('').join(' ')}`}
+      >
+        {code}
+      </span>
+      <button type="button" onClick={copy} className="btn btn-outline btn-sm" aria-live="polite">
+        {copied ? <Check size={16} className="text-brand-600" /> : <Copy size={16} />}
+        {copied ? 'Copied' : 'Copy'}
+      </button>
+      {onRegenerate && (
+        <button type="button" onClick={onRegenerate} disabled={regenerating} className="btn btn-ghost btn-sm">
+          <RefreshCw size={16} className={regenerating ? 'animate-spin' : ''} /> New code
+        </button>
+      )}
+    </div>
+  )
+}
 
 const ClassroomDashboard = () => {
-    const { id } = useParams();
-    const navigate = useNavigate();
+  const { id } = useParams()
+  const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const { classroomData, updateClassroom, deleteClassroom, removeStudentFromClassroom } =
+    useClassroom()
+  const { userData } = useAuth()
+  const toast = useToast()
+  const confirm = useConfirm()
+  const quizActions = useQuizActions()
+  const isTeacher = userData.isTeacher
+  const myId = userData.mongoId
 
-    const { classroomData, updateClassroom, generateInviteCode, deleteClassroom, removeStudentFromClassroom } = useClassroom();
-    const { userData } = useAuth();
+  const classroom = classroomData.classrooms.find((c) => c._id === id)
+  useDocumentTitle(classroom?.name ?? 'Class')
 
-    const BASE_URL = import.meta.env.VITE_BACKEND_URL || "http://localhost:5000";
+  // ---- Tabs (kept in the URL so refresh / share links keep the tab) ----------
+  const quizzes = useMemo(() => classroom?.quizzes ?? [], [classroom])
+  const studentKey = (classroom?.students ?? []).join(',')
 
-    const [activeTab, setActiveTab] = useState('overview');
-    const [loading, setLoading] = useState(true);
-    const [classroom, setClassroom] = useState(null);
-    const [students, setStudents] = useState([]);
+  const tabs = [
+    { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+    isTeacher && { id: 'students', label: 'Students', icon: Users, count: classroom?.students?.length ?? 0 },
+    { id: 'quizzes', label: 'Quizzes', icon: ClipboardList, count: isTeacher ? quizzes.length : quizzes.filter((q) => q.status === 'active').length },
+    isTeacher && { id: 'settings', label: 'Settings', icon: Settings },
+  ].filter(Boolean)
+  const requested = searchParams.get('tab')
+  const activeTab = tabs.some((t) => t.id === requested) ? requested : 'overview'
+  const selectTab = (tab) => setSearchParams(tab === 'overview' ? {} : { tab }, { replace: true })
 
-    // Find the current classroom from context based on ID
-    useEffect(() => {
-        console.log("Classroom ID from params:", id);
-        
-        if (classroomData.classrooms.length > 0) {
-            const currentClass = classroomData.classrooms.find(
-                classroom => classroom._id === id
-            );
-            console.log("Found classroom:", currentClass);
-            setClassroom(currentClass);
-            setLoading(false);
-        }
-    }, [classroomData.classrooms, id]);
+  const onTabKeyDown = (e) => {
+    const index = tabs.findIndex((t) => t.id === activeTab)
+    const next = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: tabs.length - 1 }[e.key]
+    if (next === undefined) return
+    e.preventDefault()
+    const target = tabs[(next + tabs.length) % tabs.length]
+    selectTab(target.id)
+    document.getElementById(`tab-${target.id}`)?.focus()
+  }
 
-    // Fetch student details
-    useEffect(() => {
-        const fetchStudentDetails = async () => {
-            if (!classroom || !classroom.students || classroom.students.length === 0) {
-                setStudents([]);
-                return;
-            }
-
-            try {
-                setLoading(true);
-                const token = await userData.user.getIdToken();
-                const studentIds = classroom.students;
-                
-                // Call your API endpoint to get student details by IDs
-                const response = await fetch(`${BASE_URL}/class/students-in-class`, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        Authorization: `Bearer ${token}`,
-                    },
-                    body: JSON.stringify({ studentIds })
-                });
-                
-                if (!response.ok) {
-                    throw new Error('Failed to fetch student details');
-                }
-                
-                const studentDetails = await response.json();
-                console.log("Fetched student details:", studentDetails);
-                setStudents(studentDetails);
-            } catch (error) {
-                console.error("Error fetching student details:", error);
-                setStudents([]);
-            } finally {
-                setLoading(false);
-            }
-        };
-        
-        fetchStudentDetails();
-    }, [classroom, userData.user, BASE_URL]);
-
-    // Format date
-    const formatDate = (dateString) => {
-        const options = { year: 'numeric', month: 'long', day: 'numeric' };
-        return new Date(dateString).toLocaleDateString(undefined, options);
-    };
-
-    if (loading || classroomData.loading) {
-        return (
-            <div className="flex-grow h-screen bg-gray-300 pl-72 flex items-center justify-center">
-                <p>Loading classroom data...</p>
-            </div>
-        );
+  // ---- Students (teachers only: the endpoint is teacher-only) ----------------
+  const [students, setStudents] = useState([])
+  const [studentsLoading, setStudentsLoading] = useState(false)
+  useEffect(() => {
+    if (!isTeacher || !userData.user) return undefined
+    if (!studentKey) {
+      setStudents([])
+      return undefined
     }
-
-    if (!classroom) {
-        return (
-            <div className="flex-grow h-screen bg-gray-300 pl-72 flex items-center justify-center">
-                <p>Classroom not found</p>
-            </div>
-        );
+    let cancelled = false
+    setStudentsLoading(true)
+    ;(async () => {
+      try {
+        const token = await userData.user.getIdToken()
+        const response = await fetch(`${BASE_URL}/class/students-in-class`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ studentIds: studentKey.split(',') }),
+        })
+        if (!response.ok) throw new Error('Failed to fetch student details')
+        if (!cancelled) setStudents(await response.json())
+      } catch (error) {
+        console.error('Error fetching student details:', error)
+        if (!cancelled) setStudents([])
+      } finally {
+        if (!cancelled) setStudentsLoading(false)
+      }
+    })()
+    return () => {
+      cancelled = true
     }
+  }, [studentKey, isTeacher, userData.user])
 
-    const handleUpdate = async (e) => {
-        e.preventDefault();
+  const studentRows = useMemo(() => computeStudentStats(students, quizzes), [students, quizzes])
 
-        if(!userData.user) {
-            console.error('User not logged in');
-            return;
-        } else if(userData.isTeacher === false) {
-            console.error('User does not have access to update classroom');
-            alert('You do not have access to update a classroom');
-            return;
-        }
+  // ---- Actions ----------------------------------------------------------------
+  const [saving, setSaving] = useState(false)
+  const [regenerating, setRegenerating] = useState(false)
 
-        const name = e.target.elements.name.value.trim();
-        const subject = e.target.elements.subject.value.trim();
-        const gradeLevel = e.target.elements.gradeLevel.value.trim();
-        const description = e.target.elements.description.value.trim();
-
-        const classDetails = {
-            name,
-            subject,
-            gradeLevel,
-            description,
-        }
-
-        console.log('CD: ',classDetails);
-        console.log(classroom)
-        try{
-            await updateClassroom(classroom._id ,classDetails);
-            alert(`${classDetails.name} classroom updated successfully!`);
-            e.target.reset();
-
-            window.location.reload();
-        } catch(err) {  
-            console.error(err);
-            alert('Error updating classroom');
-        }
+  const handleUpdate = async (e) => {
+    e.preventDefault()
+    const data = new FormData(e.currentTarget)
+    setSaving(true)
+    try {
+      await updateClassroom(classroom._id, {
+        name: data.get('name').trim(),
+        subject: data.get('subject').trim(),
+        gradeLevel: data.get('gradeLevel'),
+        description: data.get('description').trim(),
+      })
+      toast.success('Class updated')
+    } catch (err) {
+      toast.error(err.message || 'Could not update the class.')
+    } finally {
+      setSaving(false)
     }
+  }
 
-    const handleDelete = async () => {
-        const isConfirmed = window.confirm("Are you sure you want to delete this classroom?")
-        if(isConfirmed) {
-            deleteClassroom(classroom._id);
-            navigate(`/teacher/${userData.user?.uid}`);
-        }
+  const regenerateCode = async () => {
+    const ok = await confirm({
+      title: 'Generate a new invite code?',
+      message: 'The current code will stop working. Students who already joined stay in the class.',
+      confirmLabel: 'Generate new code',
+    })
+    if (!ok) return
+    setRegenerating(true)
+    try {
+      await updateClassroom(classroom._id, {
+        name: classroom.name,
+        subject: classroom.subject,
+        gradeLevel: classroom.gradeLevel,
+        description: classroom.description,
+        regenerateInviteCode: true,
+      })
+      toast.success('New invite code generated')
+    } catch (err) {
+      toast.error(err.message || 'Could not generate a new code.')
+    } finally {
+      setRegenerating(false)
     }
+  }
 
-    const generateNewInviteCode = async () => {
-        const newCode = await generateInviteCode();
-        console.log("New invite code:", newCode);
-        try {
-            await updateClassroom(classroom._id, { 
-                inviteCode: newCode,
-                name: classroom.name,
-                subject: classroom.subject,
-                gradeLevel: classroom.gradeLevel,
-                description: classroom.description
-            });
-            console.log("Invite code updated successfully");
-        } catch (error) {  
-            console.error("Error generating new invite code:", error);
-            alert('Error generating new invite code');
-        }
+  const handleDelete = async () => {
+    const ok = await confirm({
+      title: `Delete “${classroom.name}”?`,
+      message: 'This removes the class for everyone. This action can’t be undone.',
+      confirmLabel: 'Delete class',
+      tone: 'danger',
+    })
+    if (!ok) return
+    try {
+      await deleteClassroom(classroom._id)
+      toast.success('Class deleted')
+      navigate('/', { replace: true })
+    } catch (err) {
+      toast.error(err.message || 'Could not delete the class.')
     }
+  }
 
-    const removeStudent = async (studentId) => {    
-        const isConfirmed = window.confirm(
-            "Are you sure you want to remove this student from the classroom?"
-        );
-        
-        if (!isConfirmed) {
-            return;
-        }
-        
-        try {
-            await removeStudentFromClassroom(classroom._id, studentId);
-            
-            // Update local students state if needed
-            setStudents(prev => prev.filter(student => student._id !== studentId));
-            
-            // Show success message
-            alert('Student removed successfully');
-        } catch (error) {
-            alert(`Error removing student: ${error.message}`);
-        }
+  const removeStudent = async (student) => {
+    const ok = await confirm({
+      title: `Remove ${student.firstName}?`,
+      message: `${student.firstName} ${student.lastName} will lose access to this class. They can rejoin with the invite code.`,
+      confirmLabel: 'Remove student',
+      tone: 'danger',
+    })
+    if (!ok) return
+    try {
+      await removeStudentFromClassroom(classroom._id, student._id)
+      toast.success(`${student.firstName} was removed from the class`)
+    } catch (err) {
+      toast.error(err.message || 'Could not remove the student.')
     }
-    
+  }
+
+  const startQuiz = (quiz) => {
+    quizStore.getState().newQuiz(quiz)
+    quizStore.getState().newResults(null)
+    navigate('/display-quiz')
+  }
+  const reviewResult = (quiz, entry) => {
+    quizStore.getState().newQuiz(quiz)
+    quizStore.getState().newResults(entry.result)
+    navigate('/display-result')
+  }
+
+  // ---- Render -------------------------------------------------------------------
+  if (!classroomData.loaded) return <PageSkeleton />
+
+  if (!classroom) {
     return (
-        <div className="flex-grow h-screen bg-gray-300 pl-72 overflow-y-auto">
-            {/* Header Section */}
-            <div className="p-6">
-                <div className="flex justify-between items-center">
-                    <div>
-                        <div className="flex items-center mb-1">
-                            <button 
-                                className="mr-2 text-gray-600 bg-white rounded-full p-2 shadow-sm hover:bg-gray-100"
-                                onClick={() => navigate(-1)}
-                            >
-                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                                    <path d="M15 19L8 12L15 5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-                                </svg>
-                            </button>
-                            <h1 className="text-2xl font-semibold">{classroom.name}</h1>
-                        </div>
-                        <p className="text-gray-500 ml-8">{classroom.subject} • {classroom.gradeLevel}</p>
-                    </div>
-                    
-                    {/* Profile */}
-                    <div className="flex items-center bg-white p-3 rounded-lg shadow-md">
-                        <div className="w-12 h-12 bg-gray-300 rounded-full flex justify-center items-center">
-                            <img src="/Frame (3).svg" alt="" />
-                        </div>
-                        <Link to="/" className="ml-3 text-left hover:cursor-pointer">
-                            <p className="font-bold">{userData.user ? (<>{userData.firstName} {userData.lastName}</>) : ("Guest")}</p>
-                            <p className="text-sm text-gray-500">{userData.isTeacher ? ("Teacher") : ("Student")}</p>
-                        </Link>
-                        <img src="/weui_arrow-filled.svg" alt="" className="ml-2"/>
-                    </div>
-                </div>
+      <EmptyState icon={Users} title="Class not found" description="This class may have been deleted, or you might not be a member of it.">
+        <Link to="/" className="btn btn-primary">Back to dashboard</Link>
+      </EmptyState>
+    )
+  }
+
+  const theme = getClassTheme(classroom._id)
+  const allResults = quizzes.flatMap((q) => q.results ?? [])
+  const average = averagePercent(allResults)
+  const studentQuizItems = quizzes
+    .filter((q) => q.status === 'active')
+    .map((quiz) => {
+      const mine = getMyResults(quiz, myId)
+      const best = mine.length ? mine.reduce((a, b) => (resultPercent(b) > resultPercent(a) ? b : a)) : null
+      return { quiz, mine, best, availability: getAvailability(quiz, myId) }
+    })
+
+  return (
+    <div>
+      {/* Banner */}
+      <section className={`relative mb-6 overflow-hidden rounded-3xl bg-linear-to-br ${theme.banner} p-5 text-white shadow-lift md:mb-8 md:p-8`}>
+        <span className="absolute -right-12 -top-16 size-64 rounded-full bg-white/15 blur-sm" aria-hidden="true" />
+        <span className="absolute -bottom-20 left-1/3 size-56 rounded-full bg-black/10 blur-2xl" aria-hidden="true" />
+        <div className="relative">
+          <Link to="/" className="mb-4 inline-flex min-h-9 items-center gap-1 rounded-full bg-white/15 py-1.5 pl-2.5 pr-3.5 text-sm font-semibold backdrop-blur transition-colors hover:bg-white/25">
+            <ChevronLeft size={16} /> Dashboard
+          </Link>
+          <div className="flex flex-col gap-5 md:flex-row md:items-end md:justify-between">
+            <div className="min-w-0">
+              <h1 className="text-h1 break-words !text-white">{classroom.name}</h1>
+              <p className="mt-1.5 text-[15px] font-medium text-white/85">
+                {[classroom.subject, classroom.gradeLevel].filter(Boolean).join(' · ')}
+              </p>
+              <div className="mt-4 flex flex-wrap gap-2">
+                <span className="chip !bg-white/20 !text-white"><Users size={13} /> {classroom.students?.length ?? 0} students</span>
+                <span className="chip !bg-white/20 !text-white"><ClipboardList size={13} /> {quizzes.length} quizzes</span>
+                <span className="chip !bg-white/20 !text-white"><Calendar size={13} /> Since {formatDate(classroom.createdOn)}</span>
+              </div>
             </div>
-
-            {/* Tab Navigation */}
-            <div className="px-6">
-                <div className="flex border-b border-gray-300">
-                    <button 
-                        className={`px-4 py-2 font-medium ${activeTab === 'overview' ? 'text-black border-b-2 border-black' : 'text-gray-600 hover:text-gray-800 hover:cursor-pointer'}`}
-                        onClick={() => setActiveTab('overview')}
-                    >
-                        Overview
-                    </button>
-                    <button 
-                        className={`px-4 py-2 font-medium ${activeTab === 'students' ? 'text-black border-b-2 border-black' : 'text-gray-600 hover:text-gray-800 hover:cursor-pointer'}`}
-                        onClick={() => setActiveTab('students')}
-                    >
-                        Students
-                    </button>
-                    <button 
-                        className={`px-4 py-2 font-medium ${activeTab === 'quizzes' ? 'text-black border-b-2 border-black' : 'text-gray-600 hover:text-gray-800 hover:cursor-pointer'}`}
-                        onClick={() => setActiveTab('quizzes')}
-                    >
-                        Quizzes
-                    </button>
-                    {userData.isTeacher && (
-                        <button 
-                            className={`px-4 py-2 font-medium ${activeTab === 'settings' ? 'text-black border-b-2 border-black' : 'text-gray-600 hover:text-gray-800 hover:cursor-pointer'}`}
-                            onClick={() => setActiveTab('settings')}
-                        >
-                            Settings
-                        </button>
-                    )}
-                </div>
-            </div>
-
-            {/* Main Content */}
-            <div className="px-6 pb-6 text-left mt-6">
-                {/* Overview Tab */}
-                {activeTab === 'overview' && (
-                    <div className="space-y-6">
-                        {/* Classroom Info Card */}
-                        <div className="bg-white rounded-2xl shadow-sm p-6"
-                            style={{ 
-                                boxShadow: "0 -1px 4px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0, 0, 0, 0.15)"
-                            }}>
-                            <h2 className="text-lg font-medium mb-4">About This Class</h2>
-                            <div className="space-y-4">
-                                <div>
-                                    <h3 className="text-sm font-medium text-gray-500">Description</h3>
-                                    <p className="mt-1">{classroom.description || 'No description provided'}</p>
-                                </div>
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                    <div>
-                                        <h3 className="text-sm font-medium text-gray-500">Created On</h3>
-                                        <p className="mt-1">{formatDate(classroom.createdOn)}</p>
-                                    </div>
-                                    <div>
-                                        <h3 className="text-sm font-medium text-gray-500">Invite Code</h3>
-                                        <div className="flex items-center mt-1">
-                                            <span className="font-mono bg-gray-100 px-3 py-1 rounded">{classroom.inviteCode}</span>
-                                            <button 
-                                                className="ml-2 text-black hover:text-gray-400 hover:cursor-pointer"
-                                                onClick={() => {
-                                                    navigator.clipboard.writeText(classroom.inviteCode);
-                                                }}>
-                                                <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
-                                                    <path d="M8 3a1 1 0 011-1h2a1 1 0 110 2H9a1 1 0 01-1-1z" />
-                                                    <path d="M6 3a2 2 0 00-2 2v11a2 2 0 002 2h8a2 2 0 002-2V5a2 2 0 00-2-2 3 3 0 01-3 3H9a3 3 0 01-3-3z" />
-                                                </svg>
-                                            </button>
-                                            <button 
-                                                className="ml-2 text-black hover:text-gray-400 hover:cursor-pointer"
-                                                onClick={generateNewInviteCode}>
-                                                <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
-                                                    <path fillRule="evenodd" d="M4 2a1 1 0 011 1v2.101a7.002 7.002 0 0111.601 2.566 1 1 0 11-1.885.666A5.002 5.002 0 005.999 7H9a1 1 0 010 2H4a1 1 0 01-1-1V3a1 1 0 011-1zm.008 9.057a1 1 0 011.276.61A5.002 5.002 0 0014.001 13H11a1 1 0 110-2h5a1 1 0 011 1v5a1 1 0 11-2 0v-2.101a7.002 7.002 0 01-11.601-2.566 1 1 0 01.61-1.276z" clipRule="evenodd" />
-                                                </svg>
-                                            </button>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-
-                        {/* Stats Card */}
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                            <div className="bg-white rounded-2xl shadow-sm p-6"
-                                style={{ 
-                                    boxShadow: "0 -1px 4px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0, 0, 0, 0.15)"
-                                }}>
-                                <h3 className="text-sm font-medium text-gray-500 mb-2">Total Students</h3>
-                                <p className="text-3xl font-bold">{classroom.students ? classroom.students.length : 0}</p>
-                            </div>
-                            <div className="bg-white rounded-2xl shadow-sm p-6"
-                                style={{ 
-                                    boxShadow: "0 -1px 4px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0, 0, 0, 0.15)"
-                                }}>
-                                <h3 className="text-sm font-medium text-gray-500 mb-2">Total Quizzes</h3>
-                                <p className="text-3xl font-bold">{classroom.quizzes ? classroom.quizzes.length : 0}</p>
-                            </div>
-                            <div className="bg-white rounded-2xl shadow-sm p-6"
-                                style={{ 
-                                    boxShadow: "0 -1px 4px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0, 0, 0, 0.15)"
-                                }}>
-                                <h3 className="text-sm font-medium text-gray-500 mb-2">Teachers</h3>
-                                <p className="text-3xl font-bold">{classroom.teachers ? classroom.teachers.length : 0}</p>
-                            </div>
-                        </div>
-                    </div>
-                )}
-
-                {/* Students Tab */}
-                {activeTab === 'students' && (
-                    <div className="bg-white rounded-2xl shadow-sm p-6"
-                        style={{ 
-                            boxShadow: "0 -1px 4px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0, 0, 0, 0.15)"
-                        }}>
-                        <div className="flex justify-between items-center mb-6">
-                            <h2 className="text-lg font-medium">Students</h2>
-                        </div>
-                        
-                        {!classroom.students || classroom.students.length === 0 ? (
-                            <div className="text-center py-8">
-                                <svg xmlns="http://www.w3.org/2000/svg" className="h-12 w-12 mx-auto text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1} d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z" />
-                                </svg>
-                                <p className="mt-4 text-gray-500">No students have joined this class yet</p>
-                            </div>
-                        ) : (
-                            <div className="overflow-x-auto">
-                                <table className="min-w-full divide-y divide-gray-200">
-                                    <thead className="bg-gray-50">
-                                        <tr>
-                                            <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                                                Student
-                                            </th>
-                                            <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                                                Quizzes Completed
-                                            </th>
-                                            <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                                                Avg. Score
-                                            </th>
-                                            {userData.isTeacher && (
-                                                <th scope="col" className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">
-                                                    Actions
-                                                </th>
-                                            )}
-                                        </tr>
-                                    </thead>
-                                    <tbody className="bg-white divide-y divide-gray-200">
-                                        {students.map((student, index) => (
-                                            <tr key={student._id || index}>
-                                                <td className="px-6 py-4 whitespace-nowrap">
-                                                    <div className="flex items-center">
-                                                        <div className="flex-shrink-0 h-10 w-10 rounded-full bg-gray-200"></div>
-                                                        <div className="ml-4">
-                                                            <div className="text-sm font-medium text-gray-900">
-                                                                {student.firstName} {student.lastName}
-                                                            </div>
-                                                            <div className="text-sm text-gray-500">
-                                                                {student.email}
-                                                            </div>
-                                                        </div>
-                                                    </div>
-                                                </td>
-                                                <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-                                                    {/* Replace with actual quiz data when available */}
-                                                    0/0
-                                                </td>
-                                                <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-                                                    {/* Replace with actual score data when available */}
-                                                    N/A
-                                                </td>
-                                                {userData.isTeacher && (
-                                                    <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
-                                                        <button 
-                                                            onClick={() => removeStudent(student._id)}
-                                                            className="text-red-600 hover:text-red-900 hover:cursor-pointer">
-                                                                Remove
-                                                        </button>
-                                                    </td>
-                                                )}
-                                            </tr>
-                                        ))}
-                                    </tbody>
-                                </table>
-                            </div>
-                        )}
-                    </div>
-                )}
-
-                {/* Quizzes Tab */}
-                {activeTab === 'quizzes' && (
-                    <div className="bg-white rounded-2xl shadow-sm p-6"
-                        style={{ 
-                            boxShadow: "0 -1px 4px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0, 0, 0, 0.15)"
-                        }}>
-                        <div className="flex justify-between items-center mb-6">
-                            <h2 className="text-lg font-medium">Quizzes</h2>
-                            {userData.isTeacher && (
-                                <button className="px-4 py-2 bg-black text-white rounded-md hover:bg-gray-700">
-                                    Create Quiz
-                                </button>
-                            )}
-                        </div>
-                        
-                        {!classroom.quizzes || classroom.quizzes.length === 0 ? (
-                            <div className="text-center py-8">
-                                <svg xmlns="http://www.w3.org/2000/svg" className="h-12 w-12 mx-auto text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01" />
-                                </svg>
-                                <p className="mt-4 text-gray-500">No quizzes have been created for this class yet</p>
-                                {userData.isTeacher && (
-                                    <button className="mt-4 px-4 py-2 bg-black text-white rounded-md hover:bg-gray-700 hover:cursor-pointer">
-                                        Create Your First Quiz
-                                    </button>
-                                )}
-                            </div>
-                        ) : (
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                {classroom.quizzes.map((quiz, index) => (
-                                    <div key={quiz._id || index} className="border border-gray-200 rounded-lg p-4 hover:shadow-md transition">
-                                        <div className="flex justify-between items-start">
-                                            <div>
-                                                <h3 className="font-medium">{quiz.title}</h3>
-                                                <p className="text-sm text-gray-500">
-                                                    {quiz.questions ? `${quiz.questions.length} questions` : 'No questions'} • 
-                                                    Created on {formatDate(quiz.createdAt || new Date())}
-                                                </p>
-                                            </div>
-                                            <span className="bg-green-100 text-green-800 px-2 py-1 text-xs rounded-full">
-                                                {quiz.published ? 'Published' : 'Draft'}
-                                            </span>
-                                        </div>
-                                        <div className="mt-4 flex items-center text-sm text-gray-500">
-                                            <span>{quiz.completions || 0} students completed</span>
-                                            <span className="mx-2">•</span>
-                                            <span>Avg. score: {quiz.averageScore || 'N/A'}</span>
-                                        </div>
-                                        <div className="mt-4 flex justify-between">
-                                            <button className="text-blue-600 hover:text-blue-800">
-                                                View Details
-                                            </button>
-                                            {userData.isTeacher && (
-                                                <div>
-                                                    <button className="text-gray-600 hover:text-gray-800 mr-2">
-                                                        Edit
-                                                    </button>
-                                                    <button className="text-red-600 hover:text-red-800">
-                                                        Delete
-                                                    </button>
-                                                </div>
-                                            )}
-                                        </div>
-                                    </div>
-                                ))}
-                            </div>
-                        )}
-                    </div>
-                )}
-
-                {/* Settings Tab (Teachers Only) */}
-                {activeTab === 'settings' && userData.isTeacher && (
-                    <div className="bg-white rounded-2xl shadow-sm p-6"
-                        style={{ 
-                            boxShadow: "0 -1px 4px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0, 0, 0, 0.15)"
-                        }}>
-                        <h2 className="text-lg font-medium mb-6">Class Settings</h2>
-                        
-                        <form onSubmit={handleUpdate} className="space-y-6">
-                            <div>
-                                <label className="block text-sm font-medium text-gray-700 mb-1">Class Name</label>
-                                <input
-                                    type="text"
-                                    name='name'
-                                    defaultValue={classroom.name}
-                                    className="w-1/2 px-3 py-2 rounded-lg focus:outline-none focus:ring-1 focus:ring-blue-500"
-                                    style={{ 
-                                        boxShadow: "0 -1px 4px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0, 0, 0, 0.15)"
-                                    }}
-                                    required
-                                />
-                            </div>
-                            
-                            <div>
-                                <label className="block text-sm font-medium text-gray-700 mb-1">Subject</label>
-                                <input
-                                    type="text"
-                                    name='subject'
-                                    defaultValue={classroom.subject}
-                                    className="w-1/2 px-3 py-2 rounded-lg focus:outline-none focus:ring-1 focus:ring-blue-500"
-                                    style={{ 
-                                        boxShadow: "0 -1px 4px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0, 0, 0, 0.15)"
-                                    }}
-                                    required
-                                />
-                            </div>
-                            
-                            <div>
-                                <label className="block text-sm font-medium text-gray-700 mb-1">Grade Level</label>
-                                <div className="relative w-1/2">
-                                    <select
-                                        defaultValue={classroom.gradeLevel}
-                                        name='gradeLevel'
-                                        className="w-full px-3 py-2 rounded-lg focus:outline-none focus:ring-1 focus:ring-blue-500 appearance-none bg-white pr-10"
-                                        style={{ 
-                                            boxShadow: "0 -1px 4px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0, 0, 0, 0.15)"
-                                        }}
-                                        required
-                                    >
-                                        <option value="Elementary">Elementary</option>
-                                        <option value="Middle School">Middle School</option>
-                                        <option value="High School">High School</option>
-                                        <option value="College">College</option>
-                                    </select>
-                                    <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-2">
-                                        <svg className="fill-current h-4 w-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">
-                                            <path d="M9.293 12.95l.707.707L15.657 8l-1.414-1.414L10 10.828 5.757 6.586 4.343 8z"/>
-                                        </svg>
-                                    </div>
-                                </div>
-                            </div>
-                            
-                            <div>
-                                <label className="block text-sm font-medium text-gray-700 mb-1">Description</label>
-                                <textarea
-                                    defaultValue={classroom.description}
-                                    name='description'
-                                    className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-blue-500"
-                                    style={{ 
-                                        boxShadow: "0 -1px 4px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0, 0, 0, 0.15)"
-                                    }}
-                                    rows="4"
-                                ></textarea>
-                            </div>
-
-                            <div className="border-b border-gray-200 pb-6 mb-6 flex justify-end">
-                                <button
-                                    type="submit"
-                                    className="bg-black text-white px-6 py-2 rounded-md font-medium hover:bg-gray-800 hover:cursor-pointer"
-                                    style={{ 
-                                        boxShadow: "0 -1px 4px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0, 0, 0, 0.15)"
-                                    }}>
-                                    Save Changes
-                                </button>
-                            </div>
-                            
-                        </form>
-
-                        <div>
-                            <label className="block text-sm font-medium text-gray-700 mb-1">Regenerate Invite Code</label>
-                            <div className="flex items-center">
-                                <span className="font-mono bg-gray-200 px-3 py-2 rounded mr-2">{classroom.inviteCode}</span>
-                                <button 
-                                    type="button"
-                                    onClick={generateNewInviteCode}
-                                    className="px-3 py-2 bg-black text-white rounded hover:bg-gray-500 hover:cursor-pointer">
-                                    Regenerate
-                                </button>
-                            </div>
-                            <p className="text-xs text-gray-500 mt-1">
-                                Warning: This will invalidate the current class code
-                            </p>
-                        </div>
-                        
-                        <div className="border-t border-gray-200 pt-6">
-                            <h3 className="text-sm font-medium text-gray-700 mb-4">Danger Zone</h3>
-                            <button 
-                                type="button"
-                                onClick={handleDelete}
-                                className="px-4 py-2 bg-red-600 text-white rounded-md hover:bg-red-700 hover:cursor-pointer"
-                            >
-                                Delete Class
-                            </button>
-                            <p className="text-xs text-gray-500 mt-1">
-                                This action cannot be undone. All class data will be permanently removed.
-                            </p>
-                        </div>
-                    
-                    </div>
-                )}
-            </div>
+            {isTeacher && (
+              <Link to="/generate-quiz" state={{ classroomId: classroom._id }} className="btn btn-lg bg-white !text-ink-900 shadow-lift hover:!bg-ink-50">
+                <Sparkles size={18} /> Create quiz
+              </Link>
+            )}
+          </div>
         </div>
-    );
-};
+      </section>
 
-export default ClassroomDashboard;
+      {/* Tabs: scroll sideways on narrow screens */}
+      <div className="no-scrollbar -mx-4 mb-6 overflow-x-auto border-b border-ink-100 px-4 md:mx-0 md:px-0">
+        <div role="tablist" aria-label="Class sections" onKeyDown={onTabKeyDown} className="flex w-max gap-1 md:w-auto">
+          {tabs.map(({ id: tabId, label, icon: Icon, count }) => {
+            const active = tabId === activeTab
+            return (
+              <button
+                key={tabId}
+                id={`tab-${tabId}`}
+                role="tab"
+                type="button"
+                aria-selected={active}
+                aria-controls={`panel-${tabId}`}
+                tabIndex={active ? 0 : -1}
+                onClick={() => selectTab(tabId)}
+                className={`relative inline-flex min-h-12 items-center gap-2 whitespace-nowrap px-4 text-sm font-semibold transition-colors ${
+                  active ? 'text-brand-800' : 'text-ink-500 hover:text-ink-900'
+                }`}
+              >
+                <Icon size={17} />
+                {label}
+                {count !== undefined && <span className={`rounded-full px-1.5 text-xs ${active ? 'bg-brand-100 text-brand-800' : 'bg-ink-100'}`}>{count}</span>}
+                {active && <motion.span layoutId="class-tab" className="absolute inset-x-2 bottom-0 h-0.5 rounded-full bg-brand-600" />}
+              </button>
+            )
+          })}
+        </div>
+      </div>
+
+      <div role="tabpanel" id={`panel-${activeTab}`} aria-labelledby={`tab-${activeTab}`} tabIndex={0} className="outline-none">
+        {/* ---------------- Overview ---------------- */}
+        {activeTab === 'overview' && (
+          <div className="space-y-6">
+            <motion.div variants={stagger} initial="hidden" animate="show" className="grid grid-cols-2 gap-3 md:grid-cols-4 md:gap-4">
+              <StatCard icon={Users} label="Students" value={classroom.students?.length ?? 0} tone="sky" />
+              <StatCard icon={ClipboardList} label="Quizzes" value={quizzes.length} tone="violet" />
+              <StatCard icon={ChartColumn} label="Attempts" value={allResults.length} tone="brand" />
+              <StatCard icon={Check} label="Class average" value={allResults.length ? `${average}%` : '–'} tone="amber" />
+            </motion.div>
+
+            <div className="grid gap-6 lg:grid-cols-12">
+              <section className="card card-pad lg:col-span-7">
+                <h2 className="text-h2 mb-4">About this class</h2>
+                <p className="whitespace-pre-line text-[15px] text-ink-700">
+                  {classroom.description || <span className="text-ink-400">No description provided.</span>}
+                </p>
+                <dl className="mt-6 grid gap-4 border-t border-ink-100 pt-5 xs:grid-cols-2">
+                  <div>
+                    <dt className="text-sm font-semibold text-ink-500">Created</dt>
+                    <dd className="mt-0.5 font-semibold">{formatDate(classroom.createdOn, { day: 'numeric', month: 'long', year: 'numeric' })}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-sm font-semibold text-ink-500">Teachers</dt>
+                    <dd className="mt-0.5 font-semibold">{classroom.teachers?.length ?? 0}</dd>
+                  </div>
+                </dl>
+              </section>
+
+              {isTeacher && (
+                <section className="card card-pad lg:col-span-5">
+                  <h2 className="text-h2">Invite students</h2>
+                  <p className="mb-4 mt-1 text-sm text-ink-500">Share this code. Students enter it under “Join a class”.</p>
+                  <InviteCode code={classroom.inviteCode} onRegenerate={regenerateCode} regenerating={regenerating} large />
+                </section>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ---------------- Students (teacher) ---------------- */}
+        {activeTab === 'students' && isTeacher && (
+          <>
+            {!classroom.students?.length ? (
+              <EmptyState icon={Users} title="No students have joined yet" description="Share the invite code and they’ll appear here as soon as they join.">
+                <button type="button" onClick={() => selectTab('overview')} className="btn btn-primary">Get the invite code</button>
+              </EmptyState>
+            ) : studentsLoading && !students.length ? (
+              <Skeleton className="h-48" />
+            ) : (
+              <StudentList students={studentRows.filter((s) => classroom.students.includes(s._id))} onRemove={removeStudent} />
+            )}
+          </>
+        )}
+
+        {/* ---------------- Quizzes ---------------- */}
+        {activeTab === 'quizzes' && (
+          <>
+            {isTeacher ? (
+              quizzes.length === 0 ? (
+                <EmptyState icon={ClipboardList} title="No quizzes for this class yet" description="Generate a quiz and assign it to this class.">
+                  <Link to="/generate-quiz" state={{ classroomId: classroom._id }} className="btn btn-primary">
+                    <Plus size={18} /> Create the first quiz
+                  </Link>
+                </EmptyState>
+              ) : (
+                <motion.div variants={stagger} initial="hidden" animate="show" className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+                  {[...quizzes].sort((a, b) => new Date(b.createdOn) - new Date(a.createdOn)).map((quiz) => (
+                    <QuizCard key={quiz._id} quiz={quiz} actions={quizActions} />
+                  ))}
+                </motion.div>
+              )
+            ) : studentQuizItems.length === 0 ? (
+              <EmptyState icon={ClipboardList} title="No quizzes available" description="When your teacher publishes a quiz for this class, it will appear here." />
+            ) : (
+              <motion.div variants={stagger} initial="hidden" animate="show" className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+                {studentQuizItems.map(({ quiz, mine, best, availability }) => (
+                  <StudentQuizCard
+                    key={quiz._id}
+                    quiz={quiz}
+                    availability={availability}
+                    bestResult={best}
+                    onStart={() => startQuiz(quiz)}
+                    onReview={() => reviewResult(quiz, mine[0])}
+                  />
+                ))}
+              </motion.div>
+            )}
+          </>
+        )}
+
+        {/* ---------------- Settings (teacher) ---------------- */}
+        {activeTab === 'settings' && isTeacher && (
+          <div className="grid gap-6 lg:grid-cols-12">
+            <form key={classroom._id} onSubmit={handleUpdate} className="card card-pad space-y-5 lg:col-span-8">
+              <h2 className="text-h2">Class details</h2>
+              <Field label="Class name" htmlFor="s-name">
+                <input id="s-name" name="name" required maxLength={80} defaultValue={classroom.name} className="input" />
+              </Field>
+              <div className="grid gap-5 md:grid-cols-2">
+                <Field label="Subject" htmlFor="s-subject">
+                  <input id="s-subject" name="subject" required maxLength={60} defaultValue={classroom.subject} className="input" />
+                </Field>
+                <Field label="Grade level" htmlFor="s-grade">
+                  <select id="s-grade" name="gradeLevel" required defaultValue={classroom.gradeLevel} className="input">
+                    {!GRADES.includes(classroom.gradeLevel) && <option value={classroom.gradeLevel}>{classroom.gradeLevel}</option>}
+                    {GRADES.map((g) => (
+                      <option key={g} value={g}>{g}</option>
+                    ))}
+                  </select>
+                </Field>
+              </div>
+              <Field label="Description" htmlFor="s-desc" optional>
+                <textarea id="s-desc" name="description" rows={4} maxLength={400} defaultValue={classroom.description} className="input" />
+              </Field>
+              <div className="flex justify-end border-t border-ink-100 pt-5">
+                <button type="submit" disabled={saving} className="btn btn-primary w-full sm:w-auto">
+                  {saving && <LoaderCircle size={18} className="animate-spin" />}
+                  {saving ? 'Saving…' : 'Save changes'}
+                </button>
+              </div>
+            </form>
+
+            <div className="space-y-6 lg:col-span-4">
+              <section className="card card-pad">
+                <h2 className="text-lg font-bold">Invite code</h2>
+                <p className="mb-4 mt-1 text-sm text-ink-500">Generating a new code invalidates the current one.</p>
+                <InviteCode code={classroom.inviteCode} onRegenerate={regenerateCode} regenerating={regenerating} />
+              </section>
+
+              <section className="card card-pad border-rose-200">
+                <h2 className="text-lg font-bold text-rose-700">Danger zone</h2>
+                <p className="mb-4 mt-1 text-sm text-ink-500">Deleting a class can’t be undone.</p>
+                <button type="button" onClick={handleDelete} className="btn btn-danger w-full">
+                  <Trash2 size={17} /> Delete class
+                </button>
+              </section>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+export default ClassroomDashboard

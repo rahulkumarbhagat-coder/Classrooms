@@ -1,350 +1,192 @@
-import { useState, useEffect, useCallback } from "react";
-import { useAuth } from "../utils/authUtils";
-import { ClassroomContext } from "../utils/classroomUtils";
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useAuth } from '../utils/authUtils'
+import { ClassroomContext } from '../utils/classroomUtils'
+import { SERVER_UNREACHABLE, isNetworkError } from '../utils/authErrors'
+import quizStore from '../store/quizStore'
 
-// eslint-disable-next-line react/prop-types
+const BASE_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
+
+const INITIAL = {
+  classrooms: [],
+  currentClassroom: null,
+  students: [],
+  quizzes: [],
+  loading: false,
+  // false until the first fetch has finished, so pages can tell "still loading" from "really empty"
+  loaded: false,
+  error: null,
+}
+
+const idOf = (value) => (value && typeof value === 'object' ? value._id : value)
+const isPopulated = (list) => Array.isArray(list) && list.length > 0 && typeof list[0] === 'object'
+
+/**
+ * The server answers with slightly different shapes depending on the endpoint:
+ *  - GET /user-classrooms   -> students are ids, quizzes are full documents
+ *  - PUT /update-classroom  -> students are ids, quizzes are bare ids
+ *  - POST /remove-student   -> students AND quizzes are full documents
+ * Everything in the UI expects the first shape, so normalise to it. If an
+ * endpoint returns un-populated quizzes we keep the ones we already had.
+ */
+const normalise = (next, previous) => ({
+  ...next,
+  students: (next.students ?? []).map(idOf),
+  quizzes: isPopulated(next.quizzes) || !(next.quizzes ?? []).length ? (next.quizzes ?? []) : (previous?.quizzes ?? []),
+})
+
 export const ClassroomProvider = ({ children }) => {
-    if (children === undefined) {
-        throw new Error('ClassroomProvider requires a children prop');
-    }
+  const { userData } = useAuth()
+  const [classroomData, setClassroomData] = useState(INITIAL)
 
-const BASE_URL = import.meta.env.VITE_BACKEND_URL || "http://localhost:5000";
+  /** Authenticated JSON request. Throws an Error carrying the server's own message. */
+  const request = useCallback(
+    async (path, { method = 'GET', body } = {}) => {
+      const token = await userData.user.getIdToken()
+      let response
+      try {
+        response = await fetch(`${BASE_URL}${path}`, {
+          method,
+          headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), Authorization: `Bearer ${token}` },
+          body: body ? JSON.stringify(body) : undefined,
+        })
+      } catch (error) {
+        throw isNetworkError(error) ? new Error(SERVER_UNREACHABLE) : error
+      }
+      const data = await response.json().catch(() => null)
+      if (!response.ok) throw new Error(data?.error || data?.message || 'Something went wrong. Please try again.')
+      return data
+    },
+    [userData.user],
+  )
 
-    const { userData } = useAuth();
+  const replaceClassroom = (classroomId, updated) =>
+    setClassroomData((prev) => {
+      const old = prev.classrooms.find((c) => c._id === classroomId)
+      const next = normalise(updated, old)
+      return {
+        ...prev,
+        classrooms: prev.classrooms.map((c) => (c._id === classroomId ? next : c)),
+        currentClassroom: prev.currentClassroom?._id === classroomId ? next : prev.currentClassroom,
+      }
+    })
 
-    const [classroomData, setClassroomData] = useState({
-        classrooms: [],
-        currentClassroom: null,
-        students: [],
-        quizzes: [],
+  // Fetch all classrooms for the signed-in user.
+  const fetchClassrooms = useCallback(async () => {
+    if (!userData.user) return
+    setClassroomData((prev) => ({ ...prev, loading: true, error: null }))
+    try {
+      const classrooms = await request('/class/user-classrooms')
+      setClassroomData((prev) => ({
+        ...prev,
+        classrooms: classrooms.map((c) => normalise(c)),
         loading: false,
-        error: null
-    });
-
-    // Fetch all classrooms for the current user
-    const fetchClassrooms = useCallback(async () => {
-        if (!userData.user) return;
-
-        setClassroomData(prev => ({
-            ...prev,
-            loading: true
-        }));
-
-        try {
-            const token = await userData.user.getIdToken();
-            const response = await fetch(`${BASE_URL}/class/user-classrooms`, {
-                method: 'GET',
-                headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${token}`,
-                },
-            });
-
-            if (!response.ok) {
-                throw new Error('Failed to fetch classrooms');
-            }
-
-            const classrooms = await response.json();
-            setClassroomData(prev => ({
-                ...prev,
-                classrooms,
-                loading: false
-            }));
-        } catch (error) {
-            console.error("Error fetching classrooms:", error);
-            setClassroomData(prev => ({
-                ...prev,
-                error: error.message,
-                loading: false
-            }));
-        }
-    }, [userData.user, BASE_URL]);
-
-    // Generate a random 6 charachter invite code
-    const generateInviteCode = () => { 
-        return Math.random().toString(36).slice(2, 8).toUpperCase();
+        loaded: true,
+      }))
+    } catch (error) {
+      console.error('Error fetching classrooms:', error)
+      setClassroomData((prev) => ({ ...prev, error: error.message, loading: false, loaded: true }))
     }
+  }, [userData.user, request])
 
-    // Create a new classroom
-    const createClassroom = async (classDetails) => {
+  const createClassroom = async (classDetails) => {
+    const created = await request('/class/new-classroom', {
+      method: 'POST',
+      body: { classDetails }, // the server generates the invite code
+    })
+    const classroom = normalise(created)
+    setClassroomData((prev) => ({
+      ...prev,
+      classrooms: [...prev.classrooms, classroom],
+      currentClassroom: classroom,
+    }))
+    return classroom
+  }
 
-        setClassroomData(prev => ({
-            ...prev,
-            loading: true
-        }));
+  const joinClassroom = async (rawCode) => {
+    const inviteCode = rawCode.trim().toUpperCase()
+    if (classroomData.classrooms.some((c) => c.inviteCode === inviteCode)) {
+      throw new Error('You are already a member of this class.')
+    }
+    const joined = await request('/class/join-classroom', { method: 'POST', body: { inviteCode } })
+    // The join response isn't populated, so reload the list to get the class' quizzes too.
+    await fetchClassrooms()
+    return joined
+  }
 
-        const inviteCode = generateInviteCode();
+  const updateClassroom = async (classroomId, classDetails) => {
+    const updated = await request(`/class/update-classroom/${classroomId}`, {
+      method: 'PUT',
+      body: { classDetails },
+    })
+    replaceClassroom(classroomId, updated)
+    return updated
+  }
 
-        try {
-            const token = await userData.user.getIdToken();
-            const response = await fetch(`${BASE_URL}/class/new-classroom`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${token}`,
-                },
-                body: JSON.stringify({ classDetails, inviteCode })
-            });
+  /**
+   * Call after saving a quiz (create, edit, publish, submit a result) so every
+   * list shows it straight away instead of waiting for the next refetch.
+   * Patches the class the quiz belongs to and the cached all-quizzes list.
+   */
+  const upsertQuiz = useCallback((quiz) => {
+    if (!quiz?._id) return
+    const merge = (list = []) =>
+      list.some((q) => q._id === quiz._id) ? list.map((q) => (q._id === quiz._id ? { ...q, ...quiz } : q)) : [...list, quiz]
+    const classId = idOf(quiz.classroom)
+    const patch = (c) => (c && c._id === classId ? { ...c, quizzes: merge(c.quizzes) } : c)
+    setClassroomData((prev) => ({
+      ...prev,
+      classrooms: prev.classrooms.map(patch),
+      currentClassroom: patch(prev.currentClassroom),
+    }))
+    const { allQuizzes, setAllQuiz } = quizStore.getState()
+    setAllQuiz(merge(allQuizzes))
+  }, [])
 
-            if (!response.ok) {
-                throw new Error('Failed to create classroom');
-            }
+  const deleteClassroom = async (classroomId) => {
+    await request(`/class/delete-classroom/${classroomId}`, { method: 'DELETE' })
+    setClassroomData((prev) => ({
+      ...prev,
+      classrooms: prev.classrooms.filter((c) => c._id !== classroomId),
+      currentClassroom: prev.currentClassroom?._id === classroomId ? null : prev.currentClassroom,
+    }))
+    return true
+  }
 
-            const newClassroom = await response.json();
-            
-            // Update state with the new classroom
-            setClassroomData(prev => ({
-                ...prev,
-                classrooms: [...prev.classrooms, newClassroom],
-                currentClassroom: newClassroom,
-                loading: false
-            }));
+  const removeStudentFromClassroom = async (classroomId, studentId) => {
+    const updated = await request('/class/remove-student', {
+      method: 'POST',
+      body: { classroomId, studentId },
+    })
+    replaceClassroom(classroomId, updated)
+    return updated
+  }
 
-            return newClassroom;
-        } catch (error) {
-            console.error("Error creating classroom:", error);
-            setClassroomData(prev => ({
-                ...prev,
-                error: error.message,
-                loading: false
-            }));
-            throw error;
-        }
-    };
+  // Load classrooms once the user is known.
+  useEffect(() => {
+    if (userData.user && !userData.loading) fetchClassrooms()
+  }, [fetchClassrooms, userData.user, userData.loading])
 
-    // Join a classroom using invite code
-    const joinClassroom = async (inviteCode) => {
-        if (!userData.user) return;
+  // Forget everything on logout.
+  useEffect(() => {
+    if (!userData.user && !userData.loading) setClassroomData(INITIAL)
+  }, [userData.user, userData.loading])
 
-        setClassroomData(prev => ({
-            ...prev,
-            loading: true
-        }));
+  const value = useMemo(
+    () => ({
+      classroomData,
+      setClassroomData,
+      fetchClassrooms,
+      upsertQuiz,
+      createClassroom,
+      joinClassroom,
+      updateClassroom,
+      deleteClassroom,
+      removeStudentFromClassroom,
+    }),
+    // The mutation helpers close over `request` / `classroomData`, so rebuild when those change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [classroomData, fetchClassrooms, request],
+  )
 
-        try {
-            const alreadyJoined = classroomData.classrooms.some(
-                classroom => classroom.inviteCode === inviteCode
-            )
-            if (alreadyJoined) {
-                setClassroomData(prev => ({
-                    ...prev, loading: false
-                }));
-                throw new Error('You are already a member of this classroom');
-            }
-            const token = await userData.user.getIdToken();
-            const response = await fetch(`${BASE_URL}/class/join-classroom`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${token}`,
-                },
-                body: JSON.stringify({ inviteCode })
-            });
-
-            if (!response.ok) {
-                throw new Error('Failed to join classroom');
-            }
-
-            const classroom = await response.json();
-            
-            setClassroomData(prev => ({
-                ...prev,
-                classrooms: [...prev.classrooms, classroom],
-                currentClassroom: classroom,
-                loading: false
-            }));
-
-            return classroom;
-        } catch (error) {
-            console.error("Error joining classroom:", error);
-            setClassroomData(prev => ({
-                ...prev,
-                error: error.message,
-                loading: false
-            }));
-            throw error;
-        }
-    };
-
-    // Update classroom details
-    const updateClassroom = async (classroomId, classDetails) => {
-        if (!userData.user) return;
-
-        setClassroomData(prev => ({
-            ...prev,
-            loading: true
-        }));
-
-        try {
-            const token = await userData.user.getIdToken();
-            const response = await fetch(`${BASE_URL}/class/update-classroom/${classroomId}`, {
-                method: 'PUT',
-                headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${token}`,
-                },
-                body: JSON.stringify({classDetails})
-            });
-
-            if (!response.ok) {
-                throw new Error('Failed to update classroom');
-            }
-
-            const updatedClassroom = await response.json();
-            
-            setClassroomData(prev => ({
-                ...prev,
-                classrooms: prev.classrooms.map(classroom => 
-                    classroom._id === classroomId ? updatedClassroom : classroom
-                ),
-                currentClassroom: prev.currentClassroom?._id === classroomId 
-                    ? updatedClassroom 
-                    : prev.currentClassroom,
-                loading: false
-            }));
-
-            return updatedClassroom;
-        } catch (error) {
-            console.error("Error updating classroom:", error);
-            setClassroomData(prev => ({
-                ...prev,
-                error: error.message,
-                loading: false
-            }));
-            throw error;
-        }
-    };
-
-    // Delete classroom
-    const deleteClassroom = async (classroomId) => {
-        if (!userData.user) return;
-
-        setClassroomData(prev => ({
-            ...prev,
-            loading: true
-        }));
-
-        try {
-            const token = await userData.user.getIdToken();
-            const response = await fetch(`${BASE_URL}/class/delete-classroom/${classroomId}`, {
-                method: 'DELETE',
-                headers: {
-                    Authorization: `Bearer ${token}`,
-                }
-            });
-
-            if (!response.ok) {
-                throw new Error('Failed to delete classroom');
-            }
-
-            // Remove the deleted classroom from state
-            setClassroomData(prev => ({
-                ...prev,
-                classrooms: prev.classrooms.filter(classroom => 
-                    classroom._id !== classroomId
-                ),
-                // If the deleted classroom was the current one, set currentClassroom to null
-                currentClassroom: prev.currentClassroom?._id === classroomId 
-                    ? null 
-                    : prev.currentClassroom,
-                loading: false
-            }));
-
-            return true; // Return success
-        } catch (error) {
-            console.error("Error deleting classroom:", error);
-            setClassroomData(prev => ({
-                ...prev,
-                error: error.message,
-                loading: false
-            }));
-            throw error;
-        }
-    };
-
-    const removeStudentFromClassroom = async (classroomId, studentId) => {
-        if (!userData.user) return;
-    
-        setClassroomData(prev => ({
-            ...prev,
-            loading: true
-        }));
-    
-        try {
-            const token = await userData.user.getIdToken();
-            const response = await fetch(`${BASE_URL}/class/remove-student`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${token}`,
-                },
-                body: JSON.stringify({ classroomId, studentId })
-            });
-    
-            if (!response.ok) {
-                throw new Error('Failed to remove student from classroom');
-            }
-    
-            const updatedClassroom = await response.json();
-            
-            // Update classrooms array and currentClassroom
-            setClassroomData(prev => ({
-                ...prev,
-                classrooms: prev.classrooms.map(classroom => 
-                    classroom._id === classroomId ? updatedClassroom : classroom
-                ),
-                currentClassroom: prev.currentClassroom?._id === classroomId 
-                    ? updatedClassroom 
-                    : prev.currentClassroom,
-                loading: false
-            }));
-    
-            return updatedClassroom;
-        } catch (error) {
-            console.error("Error removing student:", error);
-            setClassroomData(prev => ({
-                ...prev,
-                error: error.message,
-                loading: false
-            }));
-            throw error;
-        }
-    };
-
-    // Load classrooms when user auth changes
-    useEffect(() => {
-        if (userData.user && !userData.loading) {
-            fetchClassrooms();
-        }
-    }, [fetchClassrooms,userData.user, userData.loading]);
-
-    // Clear classroom data when user logs out
-    useEffect(() => {
-        if (!userData.user && !userData.loading) {
-            setClassroomData({
-                classrooms: [],
-                currentClassroom: null,
-                students: [],
-                quizzes: [],
-                loading: false,
-                error: null
-            });
-        }
-    }, [userData.user, userData.loading]);
-
-    return (
-        <ClassroomContext.Provider value={{ 
-            classroomData,
-            setClassroomData,
-            fetchClassrooms,
-            generateInviteCode,
-            createClassroom,
-            joinClassroom,
-            updateClassroom,
-            deleteClassroom,
-            removeStudentFromClassroom,
-        }}>
-            {children}
-        </ClassroomContext.Provider>
-    );
-};
+  return <ClassroomContext.Provider value={value}>{children}</ClassroomContext.Provider>
+}

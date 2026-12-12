@@ -1,96 +1,117 @@
-import React, { useState } from "react";
+import { useState } from 'react'
+import { Check, LoaderCircle } from 'lucide-react'
+import Modal from './ui/Modal'
+import Field from './ui/Field'
+import FormAlert from './ui/FormAlert'
+import { cleanAnswer, isMcq, isTrueFalse, isWritten, normaliseTrueFalse } from '../utils/quiz'
 
-const EditQuestionModal = ({ isOpen, onClose, question, onSave }) => {
-  if (!isOpen || !question) return null;
+/* The form lives in its own component so its state is created fresh every time the
+   modal opens (Modal only mounts its children while open). */
+function EditForm({ question, onSave, onClose }) {
+  const [draft, setDraft] = useState(question)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
 
-  const [editedQuestion, setEditedQuestion] = useState(question);
+  const setOption = (index, value) =>
+    setDraft((d) => {
+      const options = [...d.options]
+      const wasAnswer = cleanAnswer(options[index]) === cleanAnswer(d.answer)
+      options[index] = value
+      // Keep the answer pointing at the same option when its text is edited.
+      return { ...d, options, answer: wasAnswer ? value : d.answer }
+    })
 
-  const handleChange = (e) => {
-    setEditedQuestion((prev) => ({
-      ...prev,
-      [e.target.name]: e.target.value,
-    }));
-  };
+  const handleSubmit = async (e) => {
+    e.preventDefault()
+    if (!draft.question_text?.trim()) return setError('The question can’t be empty.')
+    if (isMcq(draft) && draft.options?.some((o) => !o.trim())) return setError('Fill in every answer option.')
+    setError('')
+    setBusy(true)
+    try {
+      await onSave(draft)
+    } finally {
+      setBusy(false)
+    }
+  }
 
-  const handleOptionChange = (index, value) => {
-    const newOptions = [...editedQuestion.options];
-    newOptions[index] = value;
-    setEditedQuestion((prev) => ({
-      ...prev,
-      options: newOptions,
-    }));
-  };
+  const tf = normaliseTrueFalse(draft.answer)
+
   return (
-    <div>
-      <div className="fixed inset-0 flex items-center justify-center z-95 backdrop-blur-xs shadow-2xl overflow-y-scroll">
-        <div className="bg-gray-100 p-6 rounded-2xl w-lg md:w-xl lg:w-2xl mx-4 md:mx-0">
-          <h2 className="text-lg md:text-2xl font-bold mb-4">Edit Question</h2>
+    <form onSubmit={handleSubmit} className="space-y-5">
+      <Field label="Question" htmlFor="q-text">
+        <textarea id="q-text" data-autofocus rows={3} value={draft.question_text ?? ''} onChange={(e) => setDraft((d) => ({ ...d, question_text: e.target.value }))} className="input" />
+      </Field>
 
-          {/* Question Input */}
-          <label className="block text-gray-700 text-sm font-bold mb-2">
-            Question Text
-          </label>
-          <textarea
-            name="question_text"
-            value={editedQuestion.question_text}
-            onChange={handleChange}
-            className="w-full border-gray-200 border-2 p-4 mb-4 bg-white rounded-2xl shadow-xl font-semibold text-gray-700 text-sm md:text-lg"
-          />
+      {isMcq(draft) && (
+        <fieldset>
+          <legend className="label">Answer options</legend>
+          <p className="hint !mt-0 mb-2.5">Select the radio button next to the correct answer.</p>
+          <div className="space-y-2.5">
+            {draft.options?.map((option, i) => {
+              const correct = cleanAnswer(option) === cleanAnswer(draft.answer)
+              return (
+                <div key={i} className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={correct}
+                    aria-label={`Mark option ${i + 1} as correct`}
+                    onClick={() => setDraft((d) => ({ ...d, answer: option }))}
+                    className={`grid size-11 shrink-0 place-items-center rounded-xl border-2 transition-colors ${correct ? 'border-brand-600 bg-brand-600 text-white' : 'border-ink-200 bg-white text-transparent hover:border-ink-300'}`}
+                  >
+                    <Check size={18} strokeWidth={3} />
+                  </button>
+                  <input aria-label={`Option ${i + 1}`} value={option} onChange={(e) => setOption(i, e.target.value)} className="input" />
+                </div>
+              )
+            })}
+          </div>
+        </fieldset>
+      )}
 
-          {/* Options Editing */}
-          <label className="block text-gray-700 text-sm font-bold mb-2">
-            {editedQuestion?.question_type === 'MCQ' || editedQuestion?.question_type === 'Multiple Choice' ? 'Answer Options' : ''}
-          </label>
-          <div className="space-y-1 md:space-y-2">
-            {editedQuestion.options?.map((option, index) => (
-              <input
-                key={index}
-                type="text"
-                value={option}
-                onChange={(e) => handleOptionChange(index, e.target.value)}
-                className="min-w-[42] border-gray-200 border-2 p-2 m-3 bg-white rounded-2xl shadow-xl font-semibold text-cyy text-gray-700 text-sm md:text-lg"
-              />
+      {isTrueFalse(draft) && (
+        <fieldset>
+          <legend className="label">Correct answer</legend>
+          <div className="grid grid-cols-2 gap-3" role="radiogroup">
+            {['True', 'False'].map((v) => (
+              <button
+                key={v}
+                type="button"
+                role="radio"
+                aria-checked={tf === v}
+                onClick={() => setDraft((d) => ({ ...d, answer: v }))}
+                className={`min-h-12 rounded-xl border-2 font-bold transition-colors ${tf === v ? 'border-brand-600 bg-brand-50 text-brand-800' : 'border-ink-200 hover:border-ink-300'}`}
+              >
+                {v}
+              </button>
             ))}
           </div>
+        </fieldset>
+      )}
 
-          {/* Answer Editing */}
-          {(editedQuestion.question_type !== 'Written' && editedQuestion.question_type !== 'Essay' && editedQuestion.question_type !== 'Short Answer') && <div >
-          <label
-            className="block text-gray-700 text-sm font-bold m-2"
-            htmlFor="answer"
-          >
-            Answer
-          </label>
-          <div className="space-y-2">
-            <input
-              type="text"
-              name="answer"
-              className="min-w-[42] border-gray-200 border-2 p-2 mb-1 bg-white rounded-2xl shadow-xl font-semibold text-cyy text-gray-700 text-sm md:text-lg"
-              value={editedQuestion.answer}
-              onChange={handleChange}
-            />
-          </div>
-          </div>}
+      {isWritten(draft) && (
+        <Field label="Sample answer" htmlFor="q-sample" hint="Used as a reference when answers are graded.">
+          <textarea id="q-sample" rows={4} value={draft.sample_answer ?? ''} onChange={(e) => setDraft((d) => ({ ...d, sample_answer: e.target.value }))} className="input" />
+        </Field>
+      )}
 
-          {/* Buttons */}
-          <div className="mt-4 flex justify-end space-x-3">
-            <button
-              onClick={onClose}
-              className="px-3 md:px-7 py-2 font-semibold bg-white text-gray-700 text-sm md:text-lg rounded-lg shadow-lg"
-            >
-              Cancel
-            </button>
-            <button
-              onClick={() => onSave(editedQuestion)}
-              className="px-3 md:px-7 py-2 font-semibold bg-black text-white text-sm md:text-lg rounded-lg"
-            >
-              Save Changes
-            </button>
-          </div>
-        </div>
+      <FormAlert>{error}</FormAlert>
+
+      <div className="flex flex-col-reverse gap-2.5 border-t border-ink-100 pt-5 sm:flex-row sm:justify-end">
+        <button type="button" onClick={onClose} className="btn btn-outline">Cancel</button>
+        <button type="submit" disabled={busy} className="btn btn-primary">
+          {busy && <LoaderCircle size={17} className="animate-spin" />}
+          {busy ? 'Saving…' : 'Save changes'}
+        </button>
       </div>
-    </div>
-  );
-};
+    </form>
+  )
+}
 
-export default EditQuestionModal;
+const EditQuestionModal = ({ isOpen, onClose, question, onSave }) => (
+  <Modal open={isOpen && Boolean(question)} onClose={onClose} title="Edit question" size="md">
+    {question && <EditForm key={question.question_number} question={question} onSave={onSave} onClose={onClose} />}
+  </Modal>
+)
+
+export default EditQuestionModal

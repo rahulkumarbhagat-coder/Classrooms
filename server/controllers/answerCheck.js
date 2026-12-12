@@ -1,31 +1,23 @@
-import { GoogleGenerativeAI } from "@google/generative-ai";
-import dotenv from 'dotenv';
+import { gradeWrittenWithRetry } from '../config/aiConfig.js'
 
-dotenv.config();
+/**
+ * Marks one written answer with the AI. Used when a teacher previews a quiz.
+ * (Students never call this: their answers are marked on the server when they submit.)
+ * Always answers, even when the AI fails, so the caller is never left waiting.
+ */
+const answerCheck = async (req, res) => {
+  const { question, answer } = req.body?.userAnswer ?? {}
+  if (typeof question !== 'string' || typeof answer !== 'string' || !question.trim()) {
+    return res.status(400).json({ error: 'A question and an answer are required' })
+  }
 
-const answerCheck = async(req, res) =>{
-const {userAnswer, totalMarks} = req.body
-
-
-const apiKey = process.env.GEMINI_API_KEY  
-const genAI = new GoogleGenerativeAI(apiKey);
-
-const model = genAI.getGenerativeModel({
-    model: "gemini-2.0-flash",
-  });
-
-const prompt = `Here is question and user's answer ${JSON.stringify(userAnswer)}, Tell if isCorrect, give correct answer if wrong and Score it out of ${JSON.stringify(totalMarks)}. Give response in JSON format`;
-console.log(prompt);
   try {
-  const result = await model.generateContent(prompt);
-  const resultText = await result.response.text()
-  const clearJson = resultText.replace(/```json|```/g, "").trim()
-  console.log(clearJson);
-  const parsedResult = await JSON.parse(clearJson)
-  res.json(parsedResult)
+    const verdict = await gradeWrittenWithRetry({ question_text: question.slice(0, 2000) }, answer.slice(0, 5000))
+    return res.json(verdict)
   } catch (error) {
-    console.log(error);
+    console.error('Answer check failed:', error?.message ?? error)
+    return res.status(502).json({ error: 'The AI could not mark this answer right now.' })
   }
 }
 
-export default answerCheck;
+export default answerCheck

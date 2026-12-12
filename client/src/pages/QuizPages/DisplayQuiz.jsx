@@ -1,336 +1,425 @@
-import React, { useEffect, useState } from "react";
-import { motion } from "framer-motion";
-import quizStore from "../../store/quizStore";
-import { useNavigate } from "react-router-dom";
-import { useAuth } from "../../utils/authUtils";
+import { useEffect, useRef, useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
+import { AnimatePresence, motion } from 'framer-motion'
+import { ArrowLeft, ArrowRight, Check, Clock, Eye, FileText, LoaderCircle, Send, X } from 'lucide-react'
+import quizStore from '../../store/quizStore'
+import { useAuth } from '../../utils/authUtils'
+import { useClassroom } from '../../utils/classroomUtils'
+import useDocumentTitle from '../../hooks/useDocumentTitle'
+import { formatClock } from '../../utils/format'
+import { SERVER_UNREACHABLE, isNetworkError } from '../../utils/authErrors'
+import {
+  cleanAnswer,
+  getQuestions,
+  getQuizMinutes,
+  isMcq,
+  isTrueFalse,
+  isWritten,
+  normaliseTrueFalse,
+} from '../../utils/quiz'
+import EmptyState from '../../components/ui/EmptyState'
+import { useToast } from '../../components/ui/toastContext'
+import { useConfirm } from '../../components/ui/confirmContext'
+import { EASE } from '../../components/ui/motion'
 
-const DisplayQuiz = () => {
-  const { userData } = useAuth();
-  const quizData = quizStore((state) => state.quizData);
-  const newQuiz = quizStore((state) => state.newQuiz);
-  const { newResults } = quizStore();
-  const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
-  const [userAnswers, setUserAnswers] = useState({});
-  const [timeLeft, setTimeLeft] = useState(120);
-  const navigate = useNavigate();
-  const BASE_URL = import.meta.env.VITE_BACKEND_URL || "http://localhost:5000";
+const BASE_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
+const WRITTEN_GRADING_TIMEOUT_MS = 40000
 
+/** The AI prefixes options with "a) ". We show our own letter badge, so drop the prefix for display. */
+const displayOption = (option) => String(option).replace(/^\s*[A-Za-z][).]\s+/, '')
 
-  //quiz details
-  const { quiz_details, quiz_questions } = quizData.generatedQuiz;
-  const currentQuestion = quiz_questions[currentQuestionIndex];
+const optionCard =
+  'group flex cursor-pointer items-start gap-3.5 rounded-2xl border-2 border-white/10 bg-white/[0.04] px-4 py-3.5 transition-colors hover:border-white/25 has-[:checked]:border-brand-400 has-[:checked]:bg-brand-500/15 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-brand-300'
+const optionBadge =
+  'grid size-7 shrink-0 place-items-center rounded-full border-2 border-white/25 text-xs font-bold text-white/70 transition-colors group-has-[:checked]:border-brand-400 group-has-[:checked]:bg-brand-400 group-has-[:checked]:text-ink-950'
 
-  //timer
-  useEffect(() => {
-    if (timeLeft < 0) {
-      answerCheck();
-      return;
-    }
+function QuizRunner({ quiz, attempt }) {
+  const navigate = useNavigate()
+  const toast = useToast()
+  const confirm = useConfirm()
+  const { userData } = useAuth()
+  const { upsertQuiz } = useClassroom()
+  const newQuiz = quizStore((s) => s.newQuiz)
+  const newResults = quizStore((s) => s.newResults)
 
-    const timer = setTimeout(() => {
-      setTimeLeft((prev) => prev - 1);
-    }, 1000);
+  const questions = getQuestions(quiz)
+  const details = quiz.generatedQuiz?.quiz_details ?? {}
+  // Students get an attempt from the server, which decides how long they have. Teachers preview with the quiz's own time.
+  const preview = !attempt
+  const [totalSeconds] = useState(() => (attempt ? Math.max(1, Math.ceil(attempt.remainingMs / 1000)) : getQuizMinutes(quiz) * 60))
 
-    return () => clearTimeout(timer);
-  }, [timeLeft]);
+  const [index, setIndex] = useState(0)
+  const [answers, setAnswers] = useState({})
+  const [secondsLeft, setSecondsLeft] = useState(totalSeconds)
+  const [submitting, setSubmitting] = useState(false)
+  const [endAt] = useState(() => Date.now() + totalSeconds * 1000)
+  const submittedRef = useRef(false)
+  const autoSubmitTriedRef = useRef(false)
+  const submitRef = useRef(null)
 
-  const quizTimer = () => {
-    if (timeLeft < 0) {
-      return "0 : 00";
-    }
-    const minutes = Math.floor(timeLeft / 60);
-    const seconds = timeLeft % 60;
-    return `${minutes} : ${seconds < 10 ? "0" : ""}${seconds}`;
-  };
+  const question = questions[index]
+  const answered = questions.filter((q) => (answers[q.question_number] ?? '').toString().trim() !== '').length
+  const isLast = index === questions.length - 1
+  const setAnswer = (number, value) => setAnswers((a) => ({ ...a, [number]: value }))
 
-  //for T/F & mcq submission
-  const handleAnswerSelect = (question_number, selectedOption) => {
-    setUserAnswers((prev) => ({
-      ...prev,
-      [question_number]: selectedOption,
-    }));
-  };
+  // ---- Teacher preview: marked here, never saved ----------------------------------------------------
+  const gradePreview = async () => {
+    const token = await userData.user.getIdToken()
+    const graded = await Promise.all(
+      questions.map(async (q) => {
+        const userAnswer = answers[q.question_number] ?? ''
+        let isCorrect = false
 
-  //for written answers
-  const handleWrittenAnswer = (question_number, text) => {
-    setUserAnswers((prev) => ({
-      ...prev,
-      [question_number]: text,
-    }));
-  };
-
-  //previous/next/submit buttons
-  const handleNext = () => {
-    if (currentQuestionIndex < quiz_questions.length - 1) {
-      setCurrentQuestionIndex(currentQuestionIndex + 1);
-    }
-  };
-
-  const handlePrevious = () => {
-    if (currentQuestionIndex !== 0) {
-      setCurrentQuestionIndex(currentQuestionIndex - 1);
-    }
-  };
-
-  //answer checking
-  const answerCheck = async () => {
-    navigate("/display-result");
-    try {
-      let score = 0;
-      let updateAnswer = [...quizData?.generatedQuiz?.quiz_questions]
-      let hasUpdatedAnswer = false
-      let result = await Promise.all(
-        quiz_questions.map(async (question) => {
-          let isCorrect = false;
-          const userAnswer = userAnswers[question.question_number];
-          if (
-            question.question_type === "MCQ"
-          ) {
-            isCorrect = question.answer === userAnswer;
-          }
-          else if (question.question_type === "True/False") {
-            if (question.answer.includes('True') && userAnswer.includes('True')) {
-              isCorrect = true
-            }
-            else if (question.answer.includes('False') && userAnswer.includes('False')) {
-              isCorrect = true
-            }
-            else{
-              isCorrect = false
-            }
-          }
-           else if (question.question_type === "Written" || question.question_type === "Short Answer" || question.question_type === "Essay") {
+        if (isMcq(q)) {
+          isCorrect = cleanAnswer(userAnswer) !== '' && cleanAnswer(userAnswer) === cleanAnswer(q.answer)
+        } else if (isTrueFalse(q)) {
+          const given = normaliseTrueFalse(userAnswer)
+          isCorrect = given !== '' && given === normaliseTrueFalse(q.answer)
+        } else if (isWritten(q) && userAnswer.trim()) {
+          // A hung AI request must never block the whole preview.
+          const controller = new AbortController()
+          const timeout = setTimeout(() => controller.abort(), WRITTEN_GRADING_TIMEOUT_MS)
+          try {
             const response = await fetch(`${BASE_URL}/quiz/check`, {
-              method: "POST",
-              headers: {
-                "Content-type": "application/json",
-              },
-              body: JSON.stringify({
-                userAnswer: {
-                  question: question.question_text,
-                  answer: userAnswer,
-                },
-                totalMarks: 5,
-              }),
-            });
-            const result = await response.json();
-            isCorrect = result.isCorrect;
-            
-            //update the answer parameter in quizData
-            updateAnswer = updateAnswer.map((previousQuestion) =>{
-              return previousQuestion.question_number === question.question_number ? 
-              ((hasUpdatedAnswer = true),
-              {
-                ...previousQuestion,
-                answer: result.correctAnswer
-              }) 
-              : previousQuestion
-            }
-          )
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+              body: JSON.stringify({ userAnswer: { question: q.question_text, answer: userAnswer } }),
+              signal: controller.signal,
+            })
+            const result = await response.json()
+            isCorrect = response.ok && (result.isCorrect === true || result.isCorrect === 'true')
+          } catch {
+            isCorrect = false
+          } finally {
+            clearTimeout(timeout)
           }
+        }
+        return { question: q.question_text, userAnswer, isCorrect }
+      }),
+    )
+    const correct = graded.filter((g) => g.isCorrect).length
+    return { quizResults: graded, score: `${correct}/${questions.length}`, correct, inCorrect: questions.length - correct }
+  }
 
-          if (isCorrect) score++;
+  // ---- Student: the server marks it -------------------------------------------------------------------
+  const submitToServer = async () => {
+    const token = await userData.user.getIdToken()
+    const response = await fetch(`${BASE_URL}/quiz/submit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ attemptId: attempt._id, answers }),
+    })
+    const data = await response.json().catch(() => null)
+    if (!response.ok) throw Object.assign(new Error(data?.error || 'We couldn’t submit your quiz.'), { code: data?.code })
+    return data
+  }
 
-          return { question: question.question_text, userAnswer, isCorrect };
-        })
-      );
+  const submit = async () => {
+    if (submittedRef.current) return
+    submittedRef.current = true
+    setSubmitting(true)
 
-      const token = await userData.user.getIdToken();
-      if (hasUpdatedAnswer) {
-        const updatedQuizAnswer = await fetch(`${BASE_URL}/quiz/update-quiz`, {
-          method: 'POST',
-          headers: {
-            "Content-type": "application/json",
-            'Authorization': `Bearer ${token}`,
-          },
-          body: JSON.stringify({
-            quizId: quizData._id,
-            updatedQuizData: {
-              "generatedQuiz.quiz_questions": updateAnswer
-            }
-          })
-        })
-        const updatedQuiz = await updatedQuizAnswer.json()
-        newQuiz(updatedQuiz.updatedQuiz)
+    try {
+      if (preview) {
+        newResults(await gradePreview())
+      } else {
+        const { result, updatedQuiz } = await submitToServer()
+        newQuiz(updatedQuiz)
+        upsertQuiz(updatedQuiz)
+        newResults(result)
       }
-
-      //storing results in DB
-      const response = await fetch(`${BASE_URL}/quiz/update-quiz`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "Application/json",
-        },
-        body: JSON.stringify({
-          quizId: quizData._id,
-          result: {
-            quizResults: result,
-            score: `${score}/${quiz_questions.length}`,
-            correct: score,
-            inCorrect: quiz_questions.length - score,
-          },
-        }),
-      });
-      const allResult = await response.json();
-      newQuiz(allResult.updatedQuiz);
-      if (!response.ok) {
-        throw new Error("Failed to store results");
-      }
-
-      //storing results in state management in frontend
-      newResults({
-        quizResults: result,
-        score: `${score}/${quiz_questions.length}`,
-        correct: score,
-        inCorrect: quiz_questions.length - score,
-      });
+      navigate('/display-result', { replace: true })
     } catch (error) {
-      console.log("Error", error);
+      if (error.code === 'time_up' || error.code === 'already_submitted') {
+        // The server won't take this attempt any more, so there's nothing left to retry.
+        toast.error(error.message)
+        navigate('/', { replace: true })
+        return
+      }
+      // Nothing was recorded, so let the student try again while their time lasts.
+      console.error('Error submitting quiz:', error)
+      toast.error(isNetworkError(error) ? SERVER_UNREACHABLE : `${error.message} Your answers are still here, so try submitting again.`)
+      submittedRef.current = false
+      setSubmitting(false)
     }
-  };
+  }
+
+  // ---- Clock: derived from a fixed end time so background tabs can't drift --------
+  useEffect(() => {
+    submitRef.current = submit
+  })
+  useEffect(() => {
+    const tick = () => {
+      const left = Math.max(0, Math.ceil((endAt - Date.now()) / 1000))
+      setSecondsLeft(left)
+      if (left <= 0 && !autoSubmitTriedRef.current) {
+        autoSubmitTriedRef.current = true // one automatic try; after that the student can press Submit themselves
+        submitRef.current?.()
+      }
+    }
+    const id = setInterval(tick, 500)
+    return () => clearInterval(id)
+  }, [endAt])
+
+  // Warn before the tab is closed mid-quiz.
+  useEffect(() => {
+    if (submitting) return undefined
+    const warn = (e) => {
+      e.preventDefault()
+      e.returnValue = ''
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [submitting])
+
+  const handleSubmitClick = async () => {
+    const missing = questions.length - answered
+    const ok = await confirm({
+      title: 'Submit your quiz?',
+      message: missing > 0 ? `You haven’t answered ${missing} ${missing === 1 ? 'question' : 'questions'}. Unanswered questions score zero.` : 'You can’t change your answers after submitting.',
+      confirmLabel: 'Submit quiz',
+    })
+    if (ok) submit()
+  }
+
+  const handleExit = async () => {
+    const ok = await confirm({
+      title: 'Leave this quiz?',
+      message: preview ? 'Nothing is saved in preview mode.' : 'This attempt has already started and counts towards your attempts. If you leave now, your answers so far are lost.',
+      confirmLabel: 'Leave quiz',
+      cancelLabel: 'Keep going',
+      tone: 'danger',
+    })
+    if (ok) navigate(-1)
+  }
+
+  const warn = secondsLeft <= Math.max(60, totalSeconds * 0.2)
+  const danger = secondsLeft <= 15
+  const timerTone = danger ? 'bg-rose-500/20 text-rose-200 ring-rose-400/40 animate-pulse' : warn ? 'bg-amber-500/20 text-amber-200 ring-amber-400/40' : 'bg-white/10 text-white ring-white/15'
+  const number = question.question_number
 
   return (
-    <>
-      <div className="w-full min-h-screen bg-black text-green-400 font-mono flex flex-col items-center justify-center p-6 relative overflow-hidden z-999">
-        <div className="absolute inset-0 bg-gradient-to-br from-black via-green-900 to-black opacity-40"></div>
-        <div className="absolute top-0 left-0 w-1/2 h-1/2 bg-green-500 opacity-20 rounded-full blur-3xl"></div>
-        <div className="absolute bottom-0 right-0 w-1/3 h-1/3 bg-green-600 opacity-30 rounded-full blur-3xl"></div>
+    <div className="relative flex min-h-svh flex-col overflow-hidden bg-ink-950 text-white">
+      <div className="pointer-events-none absolute -left-32 -top-32 size-[28rem] rounded-full bg-brand-500/20 blur-3xl" aria-hidden="true" />
+      <div className="pointer-events-none absolute -bottom-40 -right-32 size-[30rem] rounded-full bg-sky-500/10 blur-3xl" aria-hidden="true" />
 
-        <h1 className="text-2xl font-bold text-center text-white">
-          Time Left : {quizTimer()}
-        </h1>
-        <motion.div
-          initial={{ opacity: 0, y: -20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.8 }}
-          className="w-full max-w-4xl border border-green-500 rounded-xl p-8 mb-6 shadow-[0_0_20px_rgba(0,255,0,0.6)] bg-gray-900 relative z-10"
-        >
-          <h2 className="text-4xl font-bold text-green-300 border-b border-green-400 pb-3 uppercase tracking-wide">
-            {quiz_details.topic} Quiz
-          </h2>
-          <p className="mt-3 text-lg text-green-300">
-            Difficulty: {quiz_details.difficulty} | Type: {quiz_details.type} |
-            Questions: {quiz_details.number_of_questions}
-          </p>
-        </motion.div>
+      {/* Top bar */}
+      <header className="pt-safe sticky top-0 z-20 border-b border-white/10 bg-ink-950/80 backdrop-blur-xl">
+        <div className="mx-auto flex h-16 max-w-4xl items-center gap-3 px-4 md:px-6">
+          <button type="button" onClick={handleExit} aria-label="Exit quiz" className="btn btn-icon btn-sm shrink-0 border-white/15 bg-white/10 text-white hover:!bg-white/20">
+            <X size={18} />
+          </button>
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-sm font-bold md:text-base">{quiz.title || details.topic || 'Quiz'}</p>
+            <p className="truncate text-xs text-white/60">
+              {details.difficulty && `${details.difficulty} · `}Question {index + 1} of {questions.length}
+            </p>
+          </div>
+          {preview && (
+            <span className="chip hidden !bg-amber-400/15 !text-amber-200 sm:inline-flex"><Eye size={13} /> Preview</span>
+          )}
+          <div role="timer" aria-label="Time left" className={`flex items-center gap-2 rounded-full px-3.5 py-2 font-mono text-sm font-bold tabular-nums ring-1 transition-colors ${timerTone}`}>
+            <Clock size={15} /> {formatClock(secondsLeft)}
+          </div>
+        </div>
+        <div className="h-1 bg-white/10" role="progressbar" aria-label="Questions answered" aria-valuenow={answered} aria-valuemin={0} aria-valuemax={questions.length}>
+          <div className="h-full bg-linear-to-r from-brand-400 to-teal-300 transition-[width] duration-500" style={{ width: `${(answered / questions.length) * 100}%` }} />
+        </div>
+      </header>
 
-        <motion.div
-          key={currentQuestion.question_number}
-          initial={{ opacity: 0, scale: 0.9 }}
-          animate={{ opacity: 1, scale: 1 }}
-          transition={{ duration: 0.5 }}
-          className="w-full max-w-4xl border border-green-500 rounded-xl p-6 shadow-lg bg-gray-900 relative z-10 transition-transform hover:scale-105"
-        >
-          <h3 className="text-xl font-semibold text-green-300 border-b border-green-400 pb-2">
-            Question {currentQuestion.question_number}
-          </h3>
-          <p className="mb-4 pt-2 text-green-200 text-lg">
-            {currentQuestion.question_text}
-          </p>
-          {(currentQuestion.question_type === "Written" || currentQuestion.question_type === "Short Answer" || currentQuestion.question_type === "Essay") && (
-            <textarea
-              onChange={(e) =>
-                handleWrittenAnswer(
-                  currentQuestion.question_number,
-                  e.target.value
-                )
-              }
-              value={userAnswers[currentQuestion.question_number] || ""}
-              className="w-full p-4 border border-green-500 rounded-xl bg-gray-800 text-green-200 outline-none focus:ring-2 focus:ring-green-400 shadow-inner resize-none"
-              placeholder="Write your answer here..."
-              rows="4"
-            />
-          )}
-          {currentQuestion.question_type === "True/False" && (
-            <div className="flex gap-6 mt-4">
-              <label className="flex items-center text-lg cursor-pointer transform transition hover:scale-105 bg-gray-800 p-3 rounded-lg shadow-inner">
-                <input
-                  onClick={() =>
-                    handleAnswerSelect(currentQuestion.question_number, 'Ture')
-                  }
-                  type="radio"
-                  name={`q${currentQuestion.question_number}`}
-                  value="true"
-                  className="mr-2 accent-green-400"
-                />{" "}
-                True
-              </label>
-              <label className="flex items-center text-lg cursor-pointer transform transition hover:scale-105 bg-gray-800 p-3 rounded-lg shadow-inner">
-                <input
-                  onClick={() =>
-                    handleAnswerSelect(currentQuestion.question_number, 'False')
-                  }
-                  type="radio"
-                  name={`q${currentQuestion.question_number}`}
-                  value="false"
-                  className="mr-2 accent-green-400"
-                />{" "}
-                False
-              </label>
-            </div>
-          )}
-          {currentQuestion.question_type === "MCQ" &&
-            currentQuestion.options && (
-              <div className="flex flex-col gap-3 mt-4">
-                {currentQuestion.options.map((option, index) => (
-                  <label
-                    key={index}
-                    className="flex items-center text-lg text-left cursor-pointer transform transition hover:scale-105 bg-gray-800 p-3 rounded-lg shadow-inner"
+      <main className="relative z-10 mx-auto w-full max-w-3xl flex-1 px-4 py-6 md:px-6 md:py-10">
+        {/* Question navigator */}
+        <nav aria-label="Questions" className="no-scrollbar -mx-4 mb-6 overflow-x-auto px-4 md:mx-0 md:px-0">
+          <ol className="flex w-max gap-2 md:w-auto md:flex-wrap">
+            {questions.map((q, i) => {
+              const done = (answers[q.question_number] ?? '').toString().trim() !== ''
+              const current = i === index
+              return (
+                <li key={q.question_number}>
+                  <button
+                    type="button"
+                    onClick={() => setIndex(i)}
+                    aria-label={`Question ${i + 1}${done ? ', answered' : ''}`}
+                    aria-current={current ? 'step' : undefined}
+                    className={`grid size-10 place-items-center rounded-xl text-sm font-bold transition-all ${
+                      current ? 'bg-white text-ink-950 shadow-glow' : done ? 'bg-brand-500/25 text-brand-200 ring-1 ring-brand-400/40' : 'bg-white/10 text-white/60 hover:bg-white/15'
+                    }`}
                   >
-                    <input
-                      onClick={() =>
-                        handleAnswerSelect(
-                          currentQuestion.question_number,
-                          option
-                        )
-                      }
-                      type="radio"
-                      name={`q${currentQuestion.question_number}`}
-                      value={option}
-                      className="mr-2 accent-green-400"
-                    />{" "}
-                    {option}
-                  </label>
-                ))}
-              </div>
-            )}
-        </motion.div>
+                    {i + 1}
+                  </button>
+                </li>
+              )
+            })}
+          </ol>
+        </nav>
 
-        <div className="flex gap-5">
-          <motion.button
-            onClick={handlePrevious}
-            whileHover={{ scale: 1.1 }}
-            whileTap={{ scale: 0.9 }}
-            disabled={currentQuestionIndex === 0}
-            className={`w-full max-w-4xl text-gray-900 font-bold p-4 rounded-xl mt-6 transition-all shadow-[0_0_20px_rgba(0,255,0,0.5)] relative z-10 ${
-              currentQuestionIndex === 0
-                ? "bg-gray-600 cursor-not-allowed"
-                : "bg-green-500 hover:bg-green-600"
-            }`}
+        <AnimatePresence mode="wait">
+          <motion.section
+            key={number}
+            initial={{ opacity: 0, x: 24 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: -24 }}
+            transition={{ duration: 0.25, ease: EASE }}
+            className="rounded-3xl border border-white/10 bg-white/[0.05] p-5 shadow-2xl backdrop-blur md:p-8"
           >
-            "Previous Question"
-          </motion.button>
+            <div className="mb-4 flex flex-wrap items-center gap-2">
+              <span className="chip !bg-brand-400/15 !text-brand-200">Question {index + 1}</span>
+              <span className="chip !bg-white/10 !text-white/70">{isMcq(question) ? 'Multiple choice' : isTrueFalse(question) ? 'True / False' : 'Written answer'}</span>
+            </div>
+            <h2 className="break-words text-xl font-bold leading-snug !text-white md:text-2xl">{question.question_text}</h2>
 
-          <motion.button
-            onClick={() => {
-              if (currentQuestionIndex === quiz_questions.length - 1) {
-                answerCheck();
-              } else {
-                handleNext();
-              }
-            }}
-            whileHover={{ scale: 1.1 }}
-            whileTap={{ scale: 0.9 }}
-            className="w-full max-w-4xl text-gray-900 font-bold p-4 rounded-xl mt-6 transition-all shadow-[0_0_20px_rgba(0,255,0,0.5)] relative z-10 bg-green-500 hover:bg-green-600"
-          >
-            {currentQuestionIndex === quiz_questions.length - 1
-              ? "Quiz Submit"
-              : "Next Question"}
-          </motion.button>
+            <div className="mt-6">
+              {isMcq(question) && question.options && (
+                <div role="radiogroup" aria-label="Answer options" className="grid gap-3">
+                  {question.options.map((option, i) => (
+                    <label key={i} className={optionCard}>
+                      <input type="radio" name={`q-${number}`} className="sr-only" checked={answers[number] === option} onChange={() => setAnswer(number, option)} />
+                      <span className={optionBadge}>{String.fromCharCode(65 + i)}</span>
+                      <span className="min-w-0 break-words pt-0.5 text-[15px] md:text-base">{displayOption(option)}</span>
+                    </label>
+                  ))}
+                </div>
+              )}
+
+              {isTrueFalse(question) && (
+                <div role="radiogroup" aria-label="True or false" className="grid gap-3 xs:grid-cols-2">
+                  {['True', 'False'].map((value) => (
+                    <label key={value} className={`${optionCard} items-center justify-center py-5 text-lg font-bold`}>
+                      <input type="radio" name={`q-${number}`} className="sr-only" checked={answers[number] === value} onChange={() => setAnswer(number, value)} />
+                      {value}
+                    </label>
+                  ))}
+                </div>
+              )}
+
+              {isWritten(question) && (
+                <div>
+                  <textarea
+                    aria-label="Your answer"
+                    value={answers[number] ?? ''}
+                    onChange={(e) => setAnswer(number, e.target.value)}
+                    rows={7}
+                    placeholder="Write your answer here…"
+                    className="w-full resize-y rounded-2xl border-2 border-white/10 bg-white/[0.04] p-4 text-base text-white placeholder:text-white/35 focus:border-brand-400 focus:outline-none focus:ring-4 focus:ring-brand-400/15"
+                  />
+                  <p className="mt-2 text-xs text-white/50">{(answers[number] ?? '').length} characters · marked by AI after you submit</p>
+                </div>
+              )}
+            </div>
+          </motion.section>
+        </AnimatePresence>
+      </main>
+
+      {/* Previous / Next: sticks to the bottom so thumbs can reach it */}
+      <footer className="pb-safe sticky bottom-0 z-20 border-t border-white/10 bg-ink-950/85 px-4 pt-3 backdrop-blur-xl md:px-6">
+        <div className="mx-auto flex max-w-3xl gap-3">
+          <button type="button" onClick={() => setIndex((i) => Math.max(0, i - 1))} disabled={index === 0} className="btn btn-lg flex-1 border-white/15 bg-white/10 text-white hover:!bg-white/20 sm:flex-none sm:px-8">
+            <ArrowLeft size={18} /> Previous
+          </button>
+          {isLast ? (
+            <button type="button" onClick={handleSubmitClick} className="btn btn-primary btn-lg flex-1">
+              <Send size={18} /> Submit quiz
+            </button>
+          ) : (
+            <button type="button" onClick={() => setIndex((i) => Math.min(questions.length - 1, i + 1))} className="btn btn-primary btn-lg flex-1">
+              Next <ArrowRight size={18} />
+            </button>
+          )}
+        </div>
+      </footer>
+
+      {/* Grading overlay */}
+      <AnimatePresence>
+        {submitting && (
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} role="status" aria-live="assertive" className="fixed inset-0 z-50 grid place-items-center bg-ink-950/90 px-6 text-center backdrop-blur-md">
+            <div className="max-w-xs">
+              <span className="mx-auto mb-5 grid size-16 place-items-center rounded-3xl bg-brand-500/20 text-brand-300">
+                <LoaderCircle size={32} className="animate-spin" />
+              </span>
+              <h2 className="text-xl font-bold !text-white">Grading your answers…</h2>
+              <p className="mt-2 text-sm text-white/60">Written answers are checked by AI, so this can take a few seconds.</p>
+              <p className="mt-4 inline-flex items-center gap-1.5 text-xs font-semibold text-brand-300"><Check size={14} /> {answered} of {questions.length} answered</p>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  )
+}
+
+/** Opens (or resumes) the student's attempt. Shared by identical in-flight calls, so React's double effect can't start two. */
+const inFlight = new Map()
+const requestAttempt = (quizId, getToken) => {
+  if (!inFlight.has(quizId)) {
+    const request = (async () => {
+      const token = await getToken()
+      const response = await fetch(`${BASE_URL}/quiz/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ quizId }),
+      })
+      const data = await response.json().catch(() => null)
+      if (!response.ok) throw Object.assign(new Error(data?.error || 'We couldn’t start this quiz.'), { code: data?.code })
+      return data
+    })().finally(() => setTimeout(() => inFlight.delete(quizId), 1500))
+    inFlight.set(quizId, request)
+  }
+  return inFlight.get(quizId)
+}
+
+function NoQuiz({ title, description }) {
+  return (
+    <div className="grid min-h-svh place-items-center px-4">
+      <div className="w-full max-w-md">
+        <EmptyState icon={FileText} title={title} description={description}>
+          <Link to="/" className="btn btn-primary">Back to dashboard</Link>
+        </EmptyState>
+      </div>
+    </div>
+  )
+}
+
+export default function DisplayQuiz() {
+  useDocumentTitle('Quiz')
+  const { userData } = useAuth()
+  const quizData = quizStore((s) => s.quizData)
+  const isTeacher = Boolean(userData.isTeacher)
+  const quizId = quizData?._id
+
+  const [session, setSession] = useState(null) // { quiz, attempt } once the server has opened an attempt
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (isTeacher || !quizId || !userData.user) return undefined
+    let cancelled = false
+    setSession(null)
+    setError('')
+    requestAttempt(quizId, () => userData.user.getIdToken())
+      .then((data) => !cancelled && setSession(data))
+      .catch((err) => !cancelled && setError(isNetworkError(err) ? SERVER_UNREACHABLE : err.message))
+    return () => {
+      cancelled = true
+    }
+  }, [isTeacher, quizId, userData.user])
+
+  if (!quizId) return <NoQuiz title="No quiz loaded" description="Open a quiz from your dashboard to start it." />
+
+  // Teachers preview straight from their own copy of the quiz.
+  if (isTeacher) {
+    return getQuestions(quizData).length ? <QuizRunner key={quizId} quiz={quizData} /> : <NoQuiz title="No quiz loaded" description="This quiz has no questions yet." />
+  }
+
+  if (error) return <NoQuiz title="You can’t start this quiz" description={error} />
+  if (!session) {
+    return (
+      <div className="grid min-h-svh place-items-center bg-ink-950 px-4 text-white" role="status">
+        <div className="text-center">
+          <LoaderCircle size={32} className="mx-auto animate-spin text-brand-300" />
+          <p className="mt-4 font-semibold">Getting your quiz ready…</p>
         </div>
       </div>
-    </>
-  );
-};
-
-export default DisplayQuiz;
+    )
+  }
+  if (!getQuestions(session.quiz).length) return <NoQuiz title="No questions" description="This quiz doesn’t have any questions yet." />
+  return <QuizRunner key={session.attempt._id} quiz={session.quiz} attempt={session.attempt} />
+}

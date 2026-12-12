@@ -1,7 +1,515 @@
 @import "tailwindcss";
 
-html,
-body,
-#root {
-  font-family: "Poppins", sans-serif !important;
+/* ==========================================================================
+   QuizCraft design system
+   --------------------------------------------------------------------------
+   Tailwind v4, CSS-first (same approach as the one-cx project):
+   - everything is MOBILE-FIRST: base styles target phones, `md:` (768) adds
+     tablet, `lg:` (1024) adds desktop, `xl`/`3xl` add wide screens.
+   - tokens live in @theme, so every utility (bg-brand-600, text-h1, ...) and
+     every `var(--color-*)` comes from one source of truth.
+   ========================================================================== */
+
+@theme {
+  /* ---- Fonts ----------------------------------------------------------- */
+  --font-sans: "Plus Jakarta Sans Variable", ui-sans-serif, system-ui, -apple-system,
+    "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* ---- Breakpoints (same scale as one-cx / SUD Life) -------------------- */
+  --breakpoint-xs: 23.75rem; /* 380px  large phones          */
+  /* sm 640 · md 768 (tablet) · lg 1024 (desktop) are Tailwind defaults */
+  --breakpoint-xl: 80.0625rem; /* 1281px */
+  --breakpoint-3xl: 120rem; /* 1920px */
+
+  /* ---- Brand: fresh green ------------------------------------------------ */
+  --color-brand-50: #f0fbf2;
+  --color-brand-100: #dbf5e0;
+  --color-brand-200: #b9eac3;
+  --color-brand-300: #8bd89b;
+  --color-brand-400: #55c070;
+  --color-brand-500: #2da44f;
+  --color-brand-600: #1a7f37;
+  --color-brand-700: #17692f;
+  --color-brand-800: #155328;
+  --color-brand-900: #124524;
+  --color-brand-950: #07260f;
+
+  /* ---- Ink: deep navy neutrals ------------------------------------------- */
+  --color-ink-50: #f4f6fa;
+  --color-ink-100: #e8ecf3;
+  --color-ink-200: #d3dae6;
+  --color-ink-300: #aab5c9;
+  --color-ink-400: #7c89a2;
+  --color-ink-500: #5a6783;
+  --color-ink-600: #424e69;
+  --color-ink-700: #2d3850;
+  --color-ink-800: #1a2338;
+  --color-ink-900: #0f172a;
+  --color-ink-950: #070c18;
+
+  /* ---- Fluid type: scales smoothly between 360px and 1440px -------------- */
+  --text-display: clamp(2rem, 1.3rem + 3vw, 3.5rem);
+  --text-display--line-height: 1.06;
+  --text-h1: clamp(1.625rem, 1.25rem + 1.5vw, 2.25rem);
+  --text-h1--line-height: 1.15;
+  --text-h2: clamp(1.25rem, 1.1rem + 0.6vw, 1.5rem);
+  --text-h2--line-height: 1.25;
+
+  /* ---- Elevation ---------------------------------------------------------- */
+  --shadow-card: 0 1px 2px rgb(15 23 42 / 0.04), 0 10px 30px -14px rgb(15 23 42 / 0.14);
+  --shadow-lift: 0 2px 4px rgb(15 23 42 / 0.05), 0 22px 44px -18px rgb(15 23 42 / 0.28);
+  --shadow-glow: 0 10px 28px -10px rgb(26 127 55 / 0.55);
+
+  /* ---- Motion ------------------------------------------------------------- */
+  --ease-out-expo: cubic-bezier(0.22, 1, 0.36, 1);
+  --animate-float: float 7s ease-in-out infinite;
+  --animate-float-slow: float 11s ease-in-out infinite;
+  --animate-shimmer: shimmer 1.6s linear infinite;
+  --animate-pop: pop 0.35s var(--ease-out-expo) both;
+
+  @keyframes float {
+    0%,
+    100% {
+      transform: translateY(0);
+    }
+    50% {
+      transform: translateY(-14px);
+    }
+  }
+  @keyframes shimmer {
+    to {
+      background-position: -200% 0;
+    }
+  }
+  @keyframes pop {
+    from {
+      opacity: 0;
+      transform: scale(0.94);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1);
+    }
+  }
+}
+
+/* ==========================================================================
+   Base
+   ========================================================================== */
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    scroll-padding-top: 5rem;
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-ink-200) transparent;
+  }
+
+  body {
+    min-height: 100vh;
+    min-height: 100svh;
+    background-color: var(--color-ink-50);
+    background-image:
+      radial-gradient(48rem 32rem at 100% -8%, rgb(45 164 79 / 0.1), transparent 62%),
+      radial-gradient(44rem 30rem at -8% 4%, rgb(14 165 233 / 0.08), transparent 62%);
+    background-repeat: no-repeat;
+    color: var(--color-ink-900);
+    font-family: var(--font-sans);
+    font-size: 1rem;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    /* Nothing in the app should ever scroll sideways. `clip` (unlike `hidden`)
+       doesn't create a scroll container, so sticky/fixed children keep working. */
+    overflow-x: clip;
+  }
+
+  #root {
+    min-height: 100vh;
+    min-height: 100svh;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    color: var(--color-ink-950);
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    text-wrap: balance;
+  }
+
+  p {
+    text-wrap: pretty;
+  }
+
+  img,
+  svg,
+  video {
+    display: block;
+    max-width: 100%;
+  }
+
+  button,
+  [role="button"],
+  summary,
+  label[for] {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+
+  ::selection {
+    background: rgb(45 164 79 / 0.28);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-brand-500);
+    outline-offset: 2px;
+  }
+
+  /* Date/time inputs: keep the native picker but match our radius on iOS. */
+  input[type="datetime-local"],
+  input[type="date"],
+  input[type="time"] {
+    min-width: 0;
+    -webkit-appearance: none;
+    appearance: none;
+  }
+}
+
+/* ==========================================================================
+   Components
+   Small, composable building blocks. Layout (grid, flex, spacing, breakpoints)
+   stays in the JSX as Tailwind utilities, like in the one-cx project.
+   ========================================================================== */
+@layer components {
+  /* ---- Page container: 16 / 36 / 48 / 72px gutters ----------------------- */
+  .container-app {
+    width: 100%;
+    max-width: 90rem;
+    margin-inline: auto;
+    padding-inline: 1rem;
+  }
+  @media (min-width: 48rem) {
+    .container-app {
+      padding-inline: 2.25rem;
+    }
+  }
+  @media (min-width: 64rem) {
+    .container-app {
+      padding-inline: 3rem;
+    }
+  }
+  @media (min-width: 120rem) {
+    .container-app {
+      padding-inline: 4.5rem;
+    }
+  }
+
+  /* ---- Surfaces ------------------------------------------------------------ */
+  .card {
+    background: #fff;
+    border: 1px solid var(--color-ink-100);
+    border-radius: 1.25rem;
+    box-shadow: var(--shadow-card);
+  }
+  .card-pad {
+    padding: 1.125rem;
+  }
+  @media (min-width: 48rem) {
+    .card-pad {
+      padding: 1.5rem;
+    }
+  }
+  .card-interactive {
+    transition:
+      transform 0.35s var(--ease-out-expo),
+      box-shadow 0.35s var(--ease-out-expo),
+      border-color 0.25s;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .card-interactive:hover {
+      transform: translateY(-3px);
+      border-color: var(--color-ink-200);
+      box-shadow: var(--shadow-lift);
+    }
+  }
+  .glass {
+    background: rgb(255 255 255 / 0.72);
+    border: 1px solid rgb(255 255 255 / 0.7);
+    -webkit-backdrop-filter: blur(18px) saturate(160%);
+    backdrop-filter: blur(18px) saturate(160%);
+  }
+
+  /* ---- Buttons --------------------------------------------------------------- */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 2.75rem; /* 44px touch target */
+    padding: 0.5rem 1.15rem;
+    border: 1px solid transparent;
+    border-radius: 0.875rem;
+    font-size: 0.875rem;
+    font-weight: 650;
+    line-height: 1.2;
+    text-align: center;
+    white-space: nowrap;
+    user-select: none;
+    transition:
+      transform 0.2s var(--ease-out-expo),
+      background-color 0.2s,
+      border-color 0.2s,
+      box-shadow 0.25s,
+      color 0.2s,
+      opacity 0.2s;
+  }
+  .btn:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+  .btn:disabled {
+    opacity: 0.55;
+  }
+  .btn > svg {
+    flex: none;
+  }
+  .btn-primary {
+    background-image: linear-gradient(135deg, var(--color-brand-500), var(--color-brand-700));
+    color: #fff;
+    box-shadow: var(--shadow-glow);
+  }
+  .btn-dark {
+    background: var(--color-ink-900);
+    color: #fff;
+    box-shadow: 0 10px 24px -12px rgb(15 23 42 / 0.6);
+  }
+  .btn-soft {
+    background: var(--color-brand-50);
+    border-color: var(--color-brand-100);
+    color: var(--color-brand-700);
+  }
+  .btn-outline {
+    background: #fff;
+    border-color: var(--color-ink-200);
+    color: var(--color-ink-800);
+  }
+  .btn-ghost {
+    color: var(--color-ink-600);
+  }
+  .btn-danger {
+    background: var(--color-rose-600);
+    color: #fff;
+    box-shadow: 0 10px 24px -12px rgb(225 29 72 / 0.6);
+  }
+  .btn-danger-soft {
+    background: var(--color-rose-50);
+    border-color: var(--color-rose-100);
+    color: var(--color-rose-700);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .btn-primary:hover:not(:disabled) {
+      filter: brightness(1.08);
+      transform: translateY(-1px);
+    }
+    .btn-dark:hover:not(:disabled) {
+      background: var(--color-ink-700);
+    }
+    .btn-soft:hover:not(:disabled) {
+      background: var(--color-brand-100);
+    }
+    .btn-outline:hover:not(:disabled) {
+      background: var(--color-ink-50);
+      border-color: var(--color-ink-300);
+    }
+    .btn-ghost:hover:not(:disabled) {
+      background: var(--color-ink-100);
+      color: var(--color-ink-900);
+    }
+    .btn-danger:hover:not(:disabled) {
+      background: var(--color-rose-700);
+    }
+    .btn-danger-soft:hover:not(:disabled) {
+      background: var(--color-rose-100);
+    }
+  }
+  .btn-sm {
+    min-height: 2.25rem;
+    padding: 0.35rem 0.85rem;
+    border-radius: 0.75rem;
+    font-size: 0.8125rem;
+  }
+  .btn-lg {
+    min-height: 3.25rem;
+    padding: 0.75rem 1.6rem;
+    border-radius: 1rem;
+    font-size: 0.95rem;
+  }
+  .btn-icon {
+    width: 2.75rem;
+    padding: 0;
+  }
+  .btn-icon.btn-sm {
+    width: 2.25rem;
+  }
+
+  /* ---- Form controls ------------------------------------------------------------ */
+  .label {
+    display: block;
+    margin-bottom: 0.4rem;
+    color: var(--color-ink-800);
+    font-size: 0.875rem;
+    font-weight: 650;
+  }
+  .hint {
+    margin-top: 0.4rem;
+    color: var(--color-ink-500);
+    font-size: 0.8125rem;
+    line-height: 1.45;
+  }
+  .field-error {
+    margin-top: 0.4rem;
+    color: var(--color-rose-600);
+    font-size: 0.8125rem;
+    font-weight: 550;
+  }
+  /* 16px text on every viewport: anything smaller makes iOS Safari zoom the
+     page when an input is focused. */
+  .input {
+    width: 100%;
+    min-height: 2.875rem;
+    padding: 0.6rem 0.95rem;
+    border: 1px solid var(--color-ink-200);
+    border-radius: 0.875rem;
+    background: #fff;
+    color: var(--color-ink-900);
+    font-size: 1rem;
+    line-height: 1.4;
+    transition:
+      border-color 0.2s,
+      box-shadow 0.2s,
+      background-color 0.2s;
+  }
+  .input::placeholder {
+    color: var(--color-ink-400);
+  }
+  .input:hover:not(:disabled) {
+    border-color: var(--color-ink-300);
+  }
+  .input:focus {
+    outline: none;
+    border-color: var(--color-brand-500);
+    box-shadow: 0 0 0 4px rgb(45 164 79 / 0.16);
+  }
+  .input:disabled {
+    background: var(--color-ink-50);
+    color: var(--color-ink-400);
+  }
+  .input[aria-invalid="true"] {
+    border-color: var(--color-rose-500);
+    box-shadow: 0 0 0 4px rgb(244 63 94 / 0.12);
+  }
+  textarea.input {
+    min-height: 7rem;
+    resize: vertical;
+  }
+  select.input {
+    padding-right: 2.5rem;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%237c89a2' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.85rem center;
+    -webkit-appearance: none;
+    appearance: none;
+  }
+
+  /* ---- Chips / badges ------------------------------------------------------------- */
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.2rem 0.65rem;
+    border-radius: 999px;
+    background: var(--color-ink-100);
+    color: var(--color-ink-600);
+    font-size: 0.75rem;
+    font-weight: 650;
+    line-height: 1.4;
+    white-space: nowrap;
+  }
+  .chip-brand {
+    background: var(--color-brand-100);
+    color: var(--color-brand-800);
+  }
+  .chip-amber {
+    background: var(--color-amber-100);
+    color: var(--color-amber-800);
+  }
+  .chip-rose {
+    background: var(--color-rose-100);
+    color: var(--color-rose-700);
+  }
+  .chip-sky {
+    background: var(--color-sky-100);
+    color: var(--color-sky-800);
+  }
+  .chip-violet {
+    background: var(--color-violet-100);
+    color: var(--color-violet-800);
+  }
+
+  /* ---- Utility-ish helpers ------------------------------------------------------------ */
+  .eyebrow {
+    color: var(--color-brand-700);
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+  .gradient-text {
+    background-image: linear-gradient(120deg, var(--color-brand-600), #0d9488 55%, #0284c7);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    color: transparent;
+  }
+  .skeleton {
+    border-radius: 0.75rem;
+    background: linear-gradient(
+      100deg,
+      var(--color-ink-100) 30%,
+      var(--color-ink-50) 50%,
+      var(--color-ink-100) 70%
+    );
+    background-size: 200% 100%;
+    animation: var(--animate-shimmer);
+  }
+  .no-scrollbar {
+    scrollbar-width: none;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .pb-safe {
+    padding-bottom: max(1rem, env(safe-area-inset-bottom));
+  }
+  .pt-safe {
+    padding-top: env(safe-area-inset-top);
+  }
+}
+
+/* Honour the OS "reduce motion" setting everywhere. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
 }

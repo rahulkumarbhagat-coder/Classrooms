@@ -38,8 +38,12 @@ Ensure you start the server and client **separately**:
 2. Start the client:
    ```sh
    cd client
+   cp .env.example .env.local   # then fill in your Firebase web-app values
+   npm install
    npm run dev
    ```
+   The client needs the `VITE_FIREBASE_*` values from `client/.env.example` to start, and
+   `VITE_BACKEND_URL` if the server isn't on `http://localhost:5000`.
 
 ## Usage
 1. Register/Login as a teacher.

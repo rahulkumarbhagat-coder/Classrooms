@@ -1,301 +1,201 @@
-import { createUserWithEmailAndPassword } from "firebase/auth";
-import { auth } from "../../firebase/config"
-import { useState } from "react";
-import { Link } from "react-router-dom";
-import { useAuth } from "../../utils/authUtils";
-import AccountTypeModal from "../../components/modals/AccountTypeModal";
-import loginImage from "./assets/login-image.png";
-import studentIcon from "./assets/student-icon.png";
-import teacherIcon from "./assets/teacher-icon.png";
-import logoImage from "./assets/logo.png";
+import { useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { createUserWithEmailAndPassword } from 'firebase/auth'
+import { ArrowRight, Check, GraduationCap, LoaderCircle, School } from 'lucide-react'
+import { auth } from '../../firebase/config'
+import { useAuth } from '../../utils/authUtils'
+import { friendlyAuthError } from '../../utils/authErrors'
+import useDocumentTitle from '../../hooks/useDocumentTitle'
+import AuthLayout from '../../components/layout/AuthLayout'
+import AccountTypeModal from '../../components/modals/AccountTypeModal'
+import PasswordInput from '../../components/ui/PasswordInput'
+import GoogleIcon from '../../components/ui/GoogleIcon'
+import FormAlert from '../../components/ui/FormAlert'
+import Field from '../../components/ui/Field'
+
+const BASE_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
+
+const ROLES = [
+  { value: true, icon: School, title: 'Teacher', text: 'Create classes & quizzes' },
+  { value: false, icon: GraduationCap, title: 'Student', text: 'Join classes & take quizzes' },
+]
+
+/** 0-4 rough strength score, just to nudge people towards a decent password. */
+const strengthOf = (pw) => {
+  let score = 0
+  if (pw.length >= 6) score += 1
+  if (pw.length >= 10) score += 1
+  if (/[A-Z]/.test(pw) && /[a-z]/.test(pw)) score += 1
+  if (/\d/.test(pw) && /[^A-Za-z0-9]/.test(pw)) score += 1
+  return score
+}
+const STRENGTH = [
+  { label: 'Too short', bar: 'bg-ink-200', text: 'text-ink-400' },
+  { label: 'Weak', bar: 'bg-rose-500', text: 'text-rose-600' },
+  { label: 'Okay', bar: 'bg-amber-500', text: 'text-amber-600' },
+  { label: 'Good', bar: 'bg-brand-400', text: 'text-brand-700' },
+  { label: 'Strong', bar: 'bg-brand-600', text: 'text-brand-700' },
+]
 
 function Register() {
+  useDocumentTitle('Create account')
+  const { handleLogin, signInWithGoogle } = useAuth()
+  const [isTeacher, setIsTeacher] = useState(null)
+  const [form, setForm] = useState({ firstName: '', lastName: '', email: '', password: '', confirmPassword: '' })
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(null)
 
-    const BASE_URL = import.meta.env.VITE_BACKEND_URL || "http://localhost:5000";
+  const update = (e) => setForm((f) => ({ ...f, [e.target.name]: e.target.value }))
+  const strength = useMemo(() => strengthOf(form.password), [form.password])
 
-    const { handleLogin, signInWithGoogle, userData } = useAuth();
+  const handleSubmit = async (e) => {
+    e.preventDefault()
+    setError('')
 
-    const [isTeacher, setIsTeacher] = useState(null);
+    // Validate everything BEFORE creating the Firebase account, otherwise a
+    // missing role would leave a half-registered user behind.
+    if (isTeacher === null) return setError('Please choose whether you are a teacher or a student.')
+    if (form.password.length < 6) return setError('Your password must be at least 6 characters.')
+    if (form.password !== form.confirmPassword) return setError('The two passwords do not match.')
 
-    const [formData, setFormData] = useState({
-        email: '',
-        firstName: '',
-        lastName: '',
-        password: '',
-        confirmPassword: '',
-        role: 'Student'
-    });
+    setBusy('email')
+    let firebaseUser = null
+    try {
+      const credential = await createUserWithEmailAndPassword(auth, form.email.trim(), form.password)
+      firebaseUser = credential.user
 
-    const [error, setError] = useState(null);
+      const response = await fetch(`${BASE_URL}/auth/new-user`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${await firebaseUser.getIdToken()}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ firstName: form.firstName.trim(), lastName: form.lastName.trim(), isTeacher }),
+      })
+      if (!response.ok) throw new Error('We could not finish setting up your account. Please try again.')
 
-    const handleChange = (e) => {
-        const { id, value } = e.target;
-        setFormData(prev => ({
-            ...prev,
-            [id]: value
-        }));
-    };
+      await handleLogin(form.email.trim(), form.password) // signs in and goes to the dashboard
+    } catch (err) {
+      // Roll back the half-created account so the person can simply try again.
+      if (firebaseUser) await firebaseUser.delete().catch(() => {})
+      setError(friendlyAuthError(err))
+      setBusy(null)
+    }
+  }
 
-    const handleSubmit = async (e) => {
-        e.preventDefault();
-        console.log("Registering user", formData);
+  const handleGoogle = async () => {
+    setError('')
+    setBusy('google')
+    try {
+      await signInWithGoogle()
+    } catch (err) {
+      setError(friendlyAuthError(err, 'Google sign-up failed. Please try again.'))
+    } finally {
+      setBusy(null)
+    }
+  }
 
-        // Validate matching passwords
-        if(formData.password !== formData.confirmPassword) {
-            setError('Passwords do not match');
-            console.log("Passwords do not match")
-            return;
-        } else if (formData.password.length < 6) {
-            setError('Password must be at least 6 characters');
-            console.log("Password must be at least 6 characters")   
-            return;
-        }
+  return (
+    <AuthLayout
+      title="Create your account"
+      subtitle="Set up in under a minute. No credit card needed."
+      footer={
+        <>
+          Already have an account?{' '}
+          <Link to="/login" className="font-bold text-brand-700 hover:underline">
+            Log in
+          </Link>
+        </>
+      }
+    >
+      <form onSubmit={handleSubmit} className="space-y-5">
+        <fieldset>
+          <legend className="label">I am a…</legend>
+          <div role="radiogroup" className="grid grid-cols-2 gap-3">
+            {ROLES.map(({ value, icon: Icon, title, text }) => {
+              const selected = isTeacher === value
+              return (
+                <button
+                  key={title}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => setIsTeacher(value)}
+                  className={`relative flex flex-col items-start gap-1 rounded-2xl border-2 p-3.5 text-left transition-all md:p-4 ${
+                    selected
+                      ? 'border-brand-500 bg-brand-50 shadow-glow'
+                      : 'border-ink-100 bg-white hover:border-ink-300'
+                  }`}
+                >
+                  <span
+                    className={`grid size-9 place-items-center rounded-xl ${selected ? 'bg-brand-600 text-white' : 'bg-ink-100 text-ink-600'}`}
+                  >
+                    <Icon size={19} />
+                  </span>
+                  <span className="mt-1 text-sm font-bold text-ink-900">{title}</span>
+                  <span className="text-xs leading-snug text-ink-500">{text}</span>
+                  {selected && (
+                    <span className="absolute right-2.5 top-2.5 grid size-5 place-items-center rounded-full bg-brand-600 text-white">
+                      <Check size={12} strokeWidth={3} />
+                    </span>
+                  )}
+                </button>
+              )
+            })}
+          </div>
+        </fieldset>
 
-        try {
-            setError(null);
-            // Create Firebase user
-            const userCredential = await createUserWithEmailAndPassword(
-                auth, formData.email, formData.password
-            );
-
-            const firebaseUser = userCredential.user
-            console.log("FBU",firebaseUser)
-
-            if(isTeacher === null) {
-                setError('Please select an account type');  
-                return;
-            }
-            
-            // Get authentication token
-            const token = await firebaseUser.getIdToken();
-            const response = await fetch(`${BASE_URL}/auth/new-user`, {
-                method: 'POST',
-                headers: {
-                    'Authorization': `Bearer ${token}`,
-                    'Content-Type': 'application/json'
-                  },
-                body: JSON.stringify({
-                    firstName: formData.firstName,
-                    lastName: formData.lastName,
-                    isTeacher: isTeacher,
-                })
-            });
-
-            if(!response.ok) {
-                throw new Error('Failed to create user');
-            }
-
-            const data = await response.json();
-            console.log(data);
-
-            // Log in user
-            handleLogin(formData.email, formData.password);
-
-            // Log in success message before redirecting home
-            window.confirm('User created successfully!');
-            if(confirm.okay) {
-                window.location.href = '/home';
-            }
-        } catch(error) {
-            console.error('Registration error:', error);
-            setError(error.message);
-        }
-    };
-
-    
-    return (
-        <div className="flex">
-
-            {/* Login image taking up left half */}
-            <img className="fixed left-0 top-0 w-1/2 h-screen object-cover" src={loginImage} alt="A scrabble board with the tiles arranged to spell 'Learn'" />
-
-            {/* Registration form taking up right half */}
-            <div className="ml-[50%] h-screen bg-white w-1/2 px-6 py-6 overflow-y-auto">
-
-                {/* QuizCraft heading */}
-                <div className="flex gap-3 my-3">
-                    <img src={logoImage} alt="logo" className="w-12 h-12 text-[#18981D] fill-curent"/>
-                    <h1 className="text-4xl font-bold text-[#18981D]">QuizCraft</h1>
-                </div>
-
-                <div className="w-1/2 justify-items-start mx-auto">
-                    <div className="font-semibold text-3xl">
-                        <h3>Create an account</h3>
-                    </div>
-
-                    <form className="w-full" onSubmit={handleSubmit} >
-
-                        {/* Account type buttons */}
-                        <div className="flex justify-between gap-4 my-4">
-                            <button 
-                                type="button"
-                                onClick={() => setIsTeacher(true)}
-                                className={`w-48 py-5 font-semibold rounded-xl  ${isTeacher === true ? 'bg-[#18981D] text-white' : 'bg-white text-black hover:bg-[#51CA58] hover:text-white transition-colors duration-200 group'}`}
-                                style={{ 
-                                    boxShadow: "0 -1px 4px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0, 0, 0, 0.15)"
-                                }}>
-                                <img className={`mx-auto ${isTeacher === true ? 'brightness-0 invert transition-filter duration-200' : 'group-hover:brightness-0 group-hover:invert transition-filter duration-200'}`} src={teacherIcon} alt="An icon for the teacher button" />
-                                Teacher
-                            </button>
-                            <button 
-                                type="button"
-                                onClick={() => setIsTeacher(false)}
-                                className={`w-48 py-5 font-semibold rounded-xl  ${isTeacher === false ? 'bg-[#18981D] text-white' : 'bg-white text-black hover:bg-[#51CA58] hover:text-white transition-colors duration-200 group'}`}
-                                style={{ 
-                                    boxShadow: "0 -1px 4px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0, 0, 0, 0.15)"
-                                }}>
-                                <img className={`mx-auto ${isTeacher === false ? 'brightness-0 invert transition-filter duration-200' : 'group-hover:brightness-0 group-hover:invert transition-filter duration-200'}`} src={studentIcon} alt="An icon for the student button" />
-                                Student
-                            </button>
-                        </div>
-
-                        {/* First and last name input */}
-                        <div className="flex mb-3 gap-3">
-                            <div className="md:w-1/2 justify-items-start">
-                                <label className="block tracking-wide text-gray-700 text-lg font-semibold mb-1" htmlFor="firstName">
-                                    First name
-                                </label>
-                                <input 
-                                    className="block w-full text-gray-700 rounded-xl py-3 px-4 mb-3 leading-tight focus:outline-none focus:bg-white" 
-                                    style={{ 
-                                        boxShadow: "0 -1px 4px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0, 0, 0, 0.15)"
-                                    }}
-                                    id="firstName" 
-                                    type="text"
-                                    value={formData.firstName}
-                                    onChange={handleChange}
-                                    placeholder="Jane"
-                                    required>
-                                </input>
-                            </div>
-                            <div className="md:w-1/2 justify-items-start">
-                                <label className="block tracking-wide text-gray-700 text-lg font-semibold mb-1" htmlFor="lastName">
-                                    Last Name
-                                </label>
-                                <input 
-                                    className="block w-full text-gray-700 rounded-xl py-3 px-4 mb-3 leading-tight focus:outline-none focus:bg-white" 
-                                    style={{ 
-                                        boxShadow: "0 -1px 4px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0, 0, 0, 0.15)"
-                                    }}
-                                    id="lastName" 
-                                    value={formData.lastName}
-                                    onChange={handleChange}
-                                    type="text" 
-                                    placeholder="Doe"
-                                    required>
-                                </input>
-                            </div>
-                        </div>
-
-                        {/* Email input */}
-                        <div className="flex flex-wrap -mx-3 mb-3">
-                            <div className="w-full px-3 justify-items-start">
-                                <label className="block tracking-wide text-gray-700 text-lg font-semibold mb-1" htmlFor="email">
-                                    Email
-                                </label>
-                                <input 
-                                    className="block w-full text-gray-700 rounded-xl py-3 px-4 mb-3 leading-tight focus:outline-none focus:bg-white" 
-                                    style={{ 
-                                        boxShadow: "0 -1px 4px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0, 0, 0, 0.15)"
-                                    }}
-                                    id="email" 
-                                    type="email"
-                                    value={formData.email}
-                                    onChange={handleChange}
-                                    placeholder="Student@gmail.com"
-                                    required>
-                                </input>
-                            </div>
-                        </div>
-
-                        
-                        {/* Password input */}
-                        <div className="flex flex-wrap -mx-3 mb-3">
-                            <div className="w-full px-3">
-                                <div className="justify-items-start mb-1">
-                                    <label className="block tracking-wide text-gray-700 text-lg font-semibold" htmlFor="password">
-                                        Password
-                                    </label>
-                                    <span className="text-sm text-gray-400 font-semibold">Must be at least 6 characters</span>
-                                </div>
-                                <input 
-                                    className="block w-full text-gray-700 rounded-xl py-3 px-4 mb-3 leading-tight focus:outline-none focus:bg-white" 
-                                    style={{ 
-                                        boxShadow: "0 -1px 4px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0, 0, 0, 0.15)"
-                                    }}
-                                    id="password" 
-                                    type="password" 
-                                    value={formData.password}
-                                    onChange={handleChange}
-                                    placeholder="Enter your password"
-                                    required>
-                                </input>
-                            </div>
-                        </div>
-
-                        {/* Confirm password input */}
-                        <div className="flex flex-wrap -mx-3 mb-3">
-                            <div className="w-full px-3 justify-items-start">
-                                <label className="block tracking-wide text-gray-700 text-lg font-semibold mb-1" htmlFor="confirmPassword">
-                                    Confirm Password
-                                </label>
-                                <input 
-                                    className="block w-full text-gray-700 rounded-xl py-3 px-4 mb-3 leading-tight focus:outline-none focus:bg-white" 
-                                    style={{ 
-                                        boxShadow: "0 -1px 4px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0, 0, 0, 0.15)"
-                                    }}
-                                    id="confirmPassword" 
-                                    type="password"
-                                    value={formData.confirmPassword}
-                                    onChange={handleChange} 
-                                    placeholder="Confirm your password"
-                                    required>
-                                </input>
-                            </div>
-                        </div>
-
-                        {error && (
-                            <div className="text-red-500 text-sm mb-3">{error}</div>
-                        )}
-
-                        {/* Submit Button */}
-                        <button
-                            type="submit"
-                            className="block w-full text-xl text-white bg-[#18981D] py-2 px-4 rounded-xl focus:outline-none focus:shadow-outline hover:bg-[#51CA58] hover:cursor-pointer"
-                            style={{ 
-                                boxShadow: "0 -1px 4px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0, 0, 0, 0.15)"
-                            }}>
-                            Sign up
-                        </button>
-
-                        <div className="flex items-center my-2 justify-center">
-                            <hr className="flex-grow border-t border-zinc-300" />
-                            <p className="mx-4 text-sm text-zinc-500">Or</p>
-                            <hr className="flex-grow border-t border-zinc-300" />
-                        </div>
-
-                        <button
-                            onClick={signInWithGoogle}
-                            className="block w-full text-xl py-2 px-4 mb-3 rounded-xl focus:outline-none focus:shadow-outline hover:bg-[#51CA58] hover:text-white hover:cursor-pointer"
-                            style={{ 
-                                boxShadow: "0 -1px 4px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0, 0, 0, 0.15)"
-                            }}>
-                            Sign up with Google Account
-                        </button>
-
-                        <Link to={'/login'} className="hover:text-[#18981D]">Already have an account? <u><b>Log in</b></u> now</Link>
-
-                    </form>    
-
-                    {userData.showTypeModal && (
-                        <div className="fixed inset-0 flex items-center justify-center z-50 bg-black/60">
-                            <AccountTypeModal />
-                        </div>
-                    )}    
-                </div>
-            </div>
+        <div className="grid gap-5 xs:grid-cols-2 xs:gap-4">
+          <Field label="First name" htmlFor="firstName">
+            <input id="firstName" name="firstName" autoComplete="given-name" required value={form.firstName} onChange={update} placeholder="Jane" className="input" />
+          </Field>
+          <Field label="Last name" htmlFor="lastName">
+            <input id="lastName" name="lastName" autoComplete="family-name" required value={form.lastName} onChange={update} placeholder="Doe" className="input" />
+          </Field>
         </div>
-    );
+
+        <Field label="Email" htmlFor="email">
+          <input id="email" name="email" type="email" inputMode="email" autoComplete="email" required value={form.email} onChange={update} placeholder="you@school.edu" className="input" />
+        </Field>
+
+        <Field label="Password" htmlFor="password">
+          <PasswordInput id="password" name="password" autoComplete="new-password" required value={form.password} onChange={update} placeholder="At least 6 characters" />
+          {form.password && (
+            <div className="mt-2.5 flex items-center gap-3" aria-live="polite">
+              <div className="flex flex-1 gap-1.5">
+                {[1, 2, 3, 4].map((n) => (
+                  <span key={n} className={`h-1.5 flex-1 rounded-full transition-colors ${strength >= n ? STRENGTH[strength].bar : 'bg-ink-100'}`} />
+                ))}
+              </div>
+              <span className={`text-xs font-bold ${STRENGTH[strength].text}`}>{STRENGTH[strength].label}</span>
+            </div>
+          )}
+        </Field>
+
+        <Field label="Confirm password" htmlFor="confirmPassword">
+          <PasswordInput id="confirmPassword" name="confirmPassword" autoComplete="new-password" required value={form.confirmPassword} onChange={update} placeholder="Repeat your password" />
+        </Field>
+
+        <FormAlert>{error}</FormAlert>
+
+        <button type="submit" disabled={busy !== null} className="btn btn-primary btn-lg w-full">
+          {busy === 'email' && <LoaderCircle size={18} className="animate-spin" />}
+          {busy === 'email' ? 'Creating account…' : 'Create account'}
+          {busy !== 'email' && <ArrowRight size={18} />}
+        </button>
+
+        <div className="flex items-center gap-3 text-xs font-semibold uppercase tracking-wider text-ink-400">
+          <span className="h-px flex-1 bg-ink-100" />
+          or
+          <span className="h-px flex-1 bg-ink-100" />
+        </div>
+
+        <button type="button" onClick={handleGoogle} disabled={busy !== null} className="btn btn-outline btn-lg w-full">
+          {busy === 'google' ? <LoaderCircle size={18} className="animate-spin" /> : <GoogleIcon />}
+          Sign up with Google
+        </button>
+      </form>
+
+      <AccountTypeModal />
+    </AuthLayout>
+  )
 }
 
-export default Register;
+export default Register

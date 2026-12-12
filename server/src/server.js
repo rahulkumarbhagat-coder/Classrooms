@@ -1,35 +1,27 @@
-import express, { json } from 'express';
 import mongoose from 'mongoose';
-import cors from 'cors';
 import dotenv from 'dotenv';
-import { quizRouter } from '../routes/quizRoute.js';
-import { authRouter } from '../routes/authRoutes.js';
-import { classRouter } from '../routes/classRoutes.js';
+import { createApp } from './app.js';
 
 dotenv.config();
 
-const app = express();
+if (!process.env.MONGODB_URI) {
+  console.error('MONGODB_URI is not set. Create server/.env (see .env.example) and start the server again.');
+  process.exit(1);
+}
+if (!process.env.GEMINI_API_KEY) {
+  console.warn('GEMINI_API_KEY is not set: quiz generation and grading of written answers will fail.');
+}
 
-// Middleware
-app.use(cors());
-app.use(json());
+try {
+  await mongoose.connect(process.env.MONGODB_URI);
+  console.log('Connected to DB');
+} catch (err) {
+  // Better to stop loudly than to run a server that can't do anything.
+  console.error('MongoDB connection error:', err.message);
+  process.exit(1);
+}
 
-// Connect to MongoDB
-mongoose.connect(process.env.MONGODB_URI)
-  .then(() => console.log('Connected to DB'))
-  .catch((err) => console.error('MongoDB connection error:', err));
-
-// Routes
-app.get('/', (req, res) => {
-  res.json({ message: 'Welcome to your MERN application' });
-});
-
-app.use('/quiz', quizRouter);
-app.use('/auth', authRouter);
-app.use('/class', classRouter);
-
-// Start server
 const PORT = process.env.PORT || 5000;
-app.listen(PORT, () => {
+createApp().listen(PORT, () => {
   console.log(`Server is running on port ${PORT}`);
 });

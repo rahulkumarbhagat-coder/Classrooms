@@ -1,63 +1,78 @@
-import { useAuth } from "../../utils/authUtils";
-import { auth } from '../../firebase/config';
+import { useState } from 'react'
+import { GraduationCap, LoaderCircle, School } from 'lucide-react'
+import { signOut } from 'firebase/auth'
+import { auth } from '../../firebase/config'
+import { useAuth } from '../../utils/authUtils'
+import Modal from '../ui/Modal'
+import FormAlert from '../ui/FormAlert'
+import { useConfirm } from '../ui/confirmContext'
 
-const AccountTypeModal = () => {
-    const { setUserData, handleAccountSelection } = useAuth();
+/**
+ * Shown after a first-time Google sign-in so we know whether this person
+ * teaches or studies. Closing it signs them out again (with a confirmation).
+ */
+export default function AccountTypeModal() {
+  const { userData, setUserData, handleAccountSelection } = useAuth()
+  const confirm = useConfirm()
+  const [busy, setBusy] = useState(null)
+  const [error, setError] = useState('')
 
-    const handleCloseModal = async () => {
-        // Show confirmation dialog
-        const confirmClose = window.confirm(
-            'Are you sure you want to cancel the sign-in process? Closing this modal will sign you out.'
-        );
-    
-        if (confirmClose) {
-            try {
-                // Sign out the user from Firebase
-                await auth.signOut();
-    
-                // Reset user data and close the modal
-                setUserData({
-                    user: null,
-                    loading: false,
-                    firstName: '',
-                    lastName: '',
-                    email: '',
-                    isTeacher: false,
-                    classrooms: [],
-                    quizzes: [],
-                    showTypeModal: false
-                });
+  const choose = async (isTeacher) => {
+    setError('')
+    setBusy(isTeacher ? 'teacher' : 'student')
+    try {
+      await handleAccountSelection(isTeacher)
+    } catch (err) {
+      setError(err.message)
+      setBusy(null)
+    }
+  }
 
-                window.location.href = '/login';
-            } catch (error) {
-                console.error('Error signing out:', error);
-            }
-        }
-    };
-    
-    return (
-        <div className="bg-white p-6 rounded-lg shadow-lg max-w-md w-full">
-            <div className="w-full">
-                <h2 className="text-2xl font-bold mb-4 text-center">Welcome! Select your account type</h2>
-                {/* Close Modal button */}
-                <button onClick={handleCloseModal} className="h-5 w-5 text-black">X</button>
-            </div>
-          <div className="flex justify-between gap-4 mt-6">
-            <button 
-              onClick={() => handleAccountSelection(false)}
-              className="w-1/2 py-3 bg-blue-500 text-white font-bold rounded-md hover:bg-blue-600 transition-colors"
-            >
-              Student
-            </button>
-            <button 
-              onClick={() => handleAccountSelection(true)}
-              className="w-1/2 py-3 bg-green-500 text-white font-bold rounded-md hover:bg-green-600 transition-colors"
-            >
-              Teacher
-            </button>
-          </div>
-        </div>
-    );
-};
+  const cancel = async () => {
+    const ok = await confirm({
+      title: 'Cancel sign-in?',
+      message: 'Closing this will sign you out. You can pick an account type next time you sign in.',
+      confirmLabel: 'Sign me out',
+      cancelLabel: 'Stay',
+      tone: 'danger',
+    })
+    if (!ok) return
+    await signOut(auth)
+    setUserData((prev) => ({ ...prev, user: null, loading: false, showTypeModal: false }))
+    window.location.href = '/login'
+  }
 
-export default AccountTypeModal;
+  const options = [
+    { key: 'teacher', isTeacher: true, icon: School, title: 'Teacher', text: 'Create classes and AI quizzes' },
+    { key: 'student', isTeacher: false, icon: GraduationCap, title: 'Student', text: 'Join classes and take quizzes' },
+  ]
+
+  return (
+    <Modal
+      open={Boolean(userData.showTypeModal)}
+      onClose={cancel}
+      title="Welcome to QuizCraft!"
+      description="How will you be using QuizCraft?"
+      size="sm"
+    >
+      <div className="grid gap-3 xs:grid-cols-2">
+        {options.map(({ key, isTeacher, icon: Icon, title, text }) => (
+          <button
+            key={key}
+            type="button"
+            disabled={busy !== null}
+            onClick={() => choose(isTeacher)}
+            className="card card-interactive flex flex-col items-center gap-2 p-5 text-center hover:!border-brand-400 disabled:opacity-60"
+          >
+            <span className="grid size-12 place-items-center rounded-2xl bg-brand-50 text-brand-700">
+              {busy === key ? <LoaderCircle size={24} className="animate-spin" /> : <Icon size={24} />}
+            </span>
+            <span className="font-bold">{title}</span>
+            <span className="text-xs text-ink-500">{text}</span>
+          </button>
+        ))}
+      </div>
+      <FormAlert className="mt-4">{error}</FormAlert>
+    </Modal>
+  )
+}

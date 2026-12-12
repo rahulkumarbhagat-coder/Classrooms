@@ -1,147 +1,119 @@
-import { useState } from "react";
-import { Link } from "react-router-dom";
-import { useAuth } from "../../utils/authUtils";
-import AccountTypeModal from "../../components/modals/AccountTypeModal";
-import loginImage from "./assets/login-image.png";
-import logoImage from "./assets/logo.png";
+import { useState } from 'react'
+import { Link } from 'react-router-dom'
+import { ArrowRight, LoaderCircle } from 'lucide-react'
+import { useAuth } from '../../utils/authUtils'
+import { friendlyAuthError } from '../../utils/authErrors'
+import useDocumentTitle from '../../hooks/useDocumentTitle'
+import AuthLayout from '../../components/layout/AuthLayout'
+import AccountTypeModal from '../../components/modals/AccountTypeModal'
+import PasswordInput from '../../components/ui/PasswordInput'
+import GoogleIcon from '../../components/ui/GoogleIcon'
+import FormAlert from '../../components/ui/FormAlert'
+import Field from '../../components/ui/Field'
 
 function Login() {
-    
-    const { handleLogin, signInWithGoogle, userData } = useAuth();
+  useDocumentTitle('Log in')
+  const { handleLogin, signInWithGoogle } = useAuth()
+  const [form, setForm] = useState({ email: '', password: '' })
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(null) // 'email' | 'google' | null
 
-    const [error, setError] = useState(null);
+  const update = (e) => setForm((f) => ({ ...f, [e.target.name]: e.target.value }))
 
-    // Log user in with AuthContext handleLogin function
-    const handleSubmit = async (e) => {
-        e.preventDefault();
-        setError(null);
-        
-        try {
-            console.log("loggin in")
-            await handleLogin(e.target.elements.email.value, e.target.elements.password.value);
-        } catch (err) {
-            // Handle different error types
-            switch (err.code) {
-                case 'auth/invalid-credential':
-                    setError('Invalid email or password');
-                    break;
-                case 'auth/too-many-requests':
-                    setError('Too many attempts, try again later');
-                    break;
-                default:
-                    setError('Login failed. Please try again');
-            }
-        }
-    };
+  const handleSubmit = async (e) => {
+    e.preventDefault()
+    setError('')
+    setBusy('email')
+    try {
+      await handleLogin(form.email.trim(), form.password)
+    } catch (err) {
+      setError(friendlyAuthError(err, 'Login failed. Please try again.'))
+      setBusy(null)
+    }
+  }
 
-    
-    return (
-        <div className="flex">
+  const handleGoogle = async () => {
+    setError('')
+    setBusy('google')
+    try {
+      await signInWithGoogle()
+    } catch (err) {
+      setError(friendlyAuthError(err, 'Google sign-in failed. Please try again.'))
+    } finally {
+      setBusy(null)
+    }
+  }
 
-            {/* Login image taking up left half */}
-            <img className="fixed left-0 top-0 w-1/2 h-screen object-cover" src={loginImage} alt="A scrabble board with the tiles arranged to spell 'Learn'" />
+  return (
+    <AuthLayout
+      title="Welcome back"
+      subtitle="Log in to manage your classes and quizzes."
+      footer={
+        <>
+          New to QuizCraft?{' '}
+          <Link to="/register" className="font-bold text-brand-700 hover:underline">
+            Create an account
+          </Link>
+        </>
+      }
+    >
+      <form onSubmit={handleSubmit} className="space-y-5">
+        <Field label="Email" htmlFor="email">
+          <input
+            id="email"
+            name="email"
+            type="email"
+            inputMode="email"
+            autoComplete="email"
+            required
+            value={form.email}
+            onChange={update}
+            placeholder="you@school.edu"
+            className="input"
+          />
+        </Field>
 
-            {/* Login form taking up right half */}
-            <div className="ml-[50%] h-screen bg-white w-1/2 px-6 py-6">
+        <Field label="Password" htmlFor="password">
+          <PasswordInput
+            id="password"
+            name="password"
+            autoComplete="current-password"
+            required
+            value={form.password}
+            onChange={update}
+            placeholder="Your password"
+          />
+          <div className="mt-2 text-right">
+            <Link to="/reset-password" className="text-sm font-semibold text-brand-700 hover:underline">
+              Forgot password?
+            </Link>
+          </div>
+        </Field>
 
-                {/* QuizCraft heading */}
-                <div className="flex gap-3 my-3">
-                    <img src={logoImage} alt="logo" className="w-12 h-12 text-[#18981D] fill-curent"/>
-                    <h1 className="text-4xl font-bold text-[#18981D]">QuizCraft</h1>
-                </div>
+        <FormAlert>{error}</FormAlert>
 
-                <div className="w-1/2 justify-items-start mx-auto my-5">
-                    <div className="font-semibold text-3xl">
-                        <h3>Login to your Account</h3>
-                    </div>
+        <button type="submit" disabled={busy !== null} className="btn btn-primary btn-lg w-full">
+          {busy === 'email' ? <LoaderCircle size={18} className="animate-spin" /> : null}
+          {busy === 'email' ? 'Logging in…' : 'Log in'}
+          {busy !== 'email' && <ArrowRight size={18} />}
+        </button>
 
-                    <form className="w-full" onSubmit={handleSubmit}>
-                        
-                        {/* Email input */}
-                        <div className="flex flex-wrap -mx-3 my-4">
-                            <div className="w-full px-3 justify-items-start">
-                                <label className="block tracking-wide text-gray-700 text-lg font-semibold mb-1" htmlFor="email">
-                                    Email
-                                </label>
-                                <input 
-                                    className="block w-full text-gray-700 rounded-xl py-3 px-4 mb-3 leading-tight focus:outline-none focus:bg-white" 
-                                    style={{ 
-                                        boxShadow: "0 -1px 4px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0, 0, 0, 0.15)"
-                                    }}
-                                    id="email" 
-                                    type="email"
-                                    placeholder="Student@gmail.com">
-                                </input>
-                            </div>
-                        </div>
-
-                        
-                        {/* Password input */}
-                        <div className="flex flex-wrap -mx-3 mb-3">
-                            <div className="w-full px-3">
-                                <div className="justify-items-start mb-1">
-                                    <label className="block tracking-wide text-gray-700 text-lg font-semibold" htmlFor="password">
-                                        Password
-                                    </label>
-                                </div>
-                                <input 
-                                    className="block w-full text-gray-700 rounded-xl py-3 px-4 mb-3 leading-tight focus:outline-none focus:bg-white" 
-                                    style={{ 
-                                        boxShadow: "0 -1px 4px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0, 0, 0, 0.15)"
-                                    }}
-                                    id="password" 
-                                    type="password" 
-                                    placeholder="***********">
-                                </input>
-                            </div>
-                        </div>
-
-                        {error && (
-                            <div className="text-red-500 text-sm mb-3">{error}</div>
-                        )}
-
-                        <div className="flex justify-end">
-                            <button
-                                type="submit"
-                                className="block w-full text-xl text-white bg-[#18981D] py-2 px-4 rounded-xl focus:outline-none focus:shadow-outline hover:bg-[#51CA58] hover:cursor-pointer"
-                                style={{ 
-                                    boxShadow: "0 -1px 4px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0, 0, 0, 0.15)"
-                                }}>
-                                Login
-                            </button>
-                        </div>
-
-                        <div className="flex items-center my-2 justify-center">
-                            <hr className="flex-grow border-t border-zinc-300" />
-                            <p className="mx-4 text-sm text-zinc-500">Or</p>
-                            <hr className="flex-grow border-t border-zinc-300" />
-                        </div>
-
-                        <button
-                            onClick={signInWithGoogle}
-                            className="block w-full text-xl py-2 px-4 mb-3 rounded-xl focus:outline-none focus:shadow-outline hover:bg-[#51CA58] hover:text-white hover:cursor-pointer"
-                            style={{ 
-                                boxShadow: "0 -1px 4px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0, 0, 0, 0.15)"
-                            }}>
-                            Sign in with Google Account
-                        </button>
-
-                        <div className="flex flex-col mt-10">
-                            <Link to={'/reset-password'} className="hover:text-[#18981D] mb-3"><b>Forgot Password?</b></Link>
-                            <Link to={'/register'} className="hover:text-[#18981D]">Don&apos;t have an account?  <u><b>Register</b></u> now</Link>
-                        </div>
-
-                    </form>       
-
-                    {userData.showTypeModal && (
-                        <div className="fixed inset-0 flex items-center justify-center z-50 bg-black/60">
-                            <AccountTypeModal />
-                        </div>
-                    )}
-                </div>
-            </div>
+        <div className="flex items-center gap-3 text-xs font-semibold uppercase tracking-wider text-ink-400">
+          <span className="h-px flex-1 bg-ink-100" />
+          or
+          <span className="h-px flex-1 bg-ink-100" />
         </div>
-    );
+
+        {/* type="button": inside a <form> a bare <button> would submit the login form too. */}
+        <button type="button" onClick={handleGoogle} disabled={busy !== null} className="btn btn-outline btn-lg w-full">
+          {busy === 'google' ? <LoaderCircle size={18} className="animate-spin" /> : <GoogleIcon />}
+          Continue with Google
+        </button>
+      </form>
+
+      <AccountTypeModal />
+    </AuthLayout>
+  )
 }
 
-export default Login;
+export default Login
