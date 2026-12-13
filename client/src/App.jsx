@@ -5,12 +5,19 @@ import Sidebar from './components/layout/Sidebar'
 import MobileBar from './components/layout/MobileBar'
 import { FullPageLoader } from './components/layout/RequireAuth'
 import { PageSkeleton } from './components/ui/Skeletons'
+import TopProgress from './components/ui/TopProgress'
+import { useAuth } from './utils/authUtils'
+import { useClassroom } from './utils/classroomUtils'
 
 // Screens that render on their own, without the sidebar / top bar.
 const BARE_ROUTES = ['/login', '/register', '/reset-password', '/new-password', '/display-quiz']
 
 function App() {
   const { pathname } = useLocation()
+  const { userData } = useAuth()
+  const { classroomData } = useClassroom()
+  // Busy while we're signing in or fetching the person's classes.
+  const busy = userData.loading || (Boolean(userData.user) && classroomData.loading)
   const [menuOpen, setMenuOpen] = useState(false)
   const closeMenu = useCallback(() => setMenuOpen(false), [])
   const bare = BARE_ROUTES.some((route) => pathname.startsWith(route))
@@ -19,6 +26,9 @@ function App() {
   useEffect(() => {
     window.scrollTo(0, 0)
   }, [pathname])
+
+  // Until we know who is signed in, don't draw a menu for the wrong kind of user (or a "Log in" button).
+  if (!bare && userData.loading) return <FullPageLoader />
 
   if (bare) {
     return (
@@ -30,6 +40,7 @@ function App() {
 
   return (
     <div className="min-h-svh">
+      <TopProgress active={busy} />
       <a
         href="#main"
         className="fixed left-3 top-3 z-[200] -translate-y-20 rounded-xl bg-ink-900 px-4 py-2.5 text-sm font-semibold text-white focus:translate-y-0"

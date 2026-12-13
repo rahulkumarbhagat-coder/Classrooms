@@ -30,6 +30,9 @@ const StudentResults = lazy(() => import('./pages/QuizPages/StudentResults.jsx')
 const QuizHistory = lazy(() => import('./pages/QuizPages/QuizHistory.jsx'))
 const AllResult = lazy(() => import('./pages/QuizPages/AllResult.jsx'))
 
+// Don't wait for sign-in to finish before fetching the dashboard code: start it now, in parallel.
+if (window.location.pathname === '/') import('./pages/HomePage.jsx')
+
 const authed = (element, role) => <RequireAuth role={role}>{element}</RequireAuth>
 
 const router = createBrowserRouter([

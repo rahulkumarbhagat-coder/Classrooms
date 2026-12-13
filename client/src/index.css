@@ -67,6 +67,7 @@
   --animate-float-slow: float 11s ease-in-out infinite;
   --animate-shimmer: shimmer 1.6s linear infinite;
   --animate-pop: pop 0.35s var(--ease-out-expo) both;
+  --animate-indeterminate: indeterminate 1.3s cubic-bezier(0.65, 0.05, 0.36, 1) infinite;
 
   @keyframes float {
     0%,
@@ -80,6 +81,14 @@
   @keyframes shimmer {
     to {
       background-position: -200% 0;
+    }
+  }
+  @keyframes indeterminate {
+    from {
+      transform: translateX(-100%);
+    }
+    to {
+      transform: translateX(350%);
     }
   }
   @keyframes pop {

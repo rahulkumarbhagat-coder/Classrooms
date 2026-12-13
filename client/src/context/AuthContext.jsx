@@ -37,6 +37,33 @@ const fetchUserFromBackend = async (user) => {
   }
 }
 
+/* The last profile we saw for this account, so a returning visitor sees their dashboard straight away
+   instead of waiting on the backend. It's only for drawing the page: the backend still enforces every permission,
+   and a fresh copy replaces it a moment later. */
+const PROFILE_KEY = (uid) => `qc-profile:${uid}`
+const readCachedProfile = (uid) => {
+  try {
+    return JSON.parse(localStorage.getItem(PROFILE_KEY(uid)) ?? 'null')
+  } catch {
+    return null
+  }
+}
+const writeCachedProfile = (uid, profile) => {
+  try {
+    const { firstName, lastName, email, isTeacher, mongoId } = profile
+    localStorage.setItem(PROFILE_KEY(uid), JSON.stringify({ firstName, lastName, email, isTeacher, mongoId }))
+  } catch {
+    /* storage full or blocked: just skip the cache */
+  }
+}
+const clearCachedProfile = (uid) => {
+  try {
+    if (uid) localStorage.removeItem(PROFILE_KEY(uid))
+  } catch {
+    /* ignore */
+  }
+}
+
 const profileFrom = (info) => ({
   firstName: info.firstName,
   lastName: info.lastName,
@@ -61,7 +88,12 @@ export const AuthProvider = ({ children }) => {
         setUserData((prev) => ({ ...prev, user: null, loading: false }))
         return
       }
+      // Show the page right away from the cached profile, then refresh it from the backend.
+      const cached = readCachedProfile(currentUser.uid)
+      if (cached) setUserData((prev) => ({ ...prev, ...cached, user: currentUser, loading: false }))
+
       const info = await fetchUserFromBackend(currentUser)
+      if (info) writeCachedProfile(currentUser.uid, profileFrom(info))
       setUserData((prev) => ({
         ...prev,
         ...(info ? profileFrom(info) : {}),
@@ -139,6 +171,7 @@ export const AuthProvider = ({ children }) => {
   }
 
   const handleLogout = useCallback(() => {
+    clearCachedProfile(auth.currentUser?.uid)
     signOut(auth)
       .then(() => {
         quizStore.getState().reset()

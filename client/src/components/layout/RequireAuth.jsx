@@ -1,18 +1,28 @@
 import { Navigate, useLocation } from 'react-router-dom'
 import { useAuth } from '../../utils/authUtils'
 import Logo from '../ui/Logo'
+import Spinner from '../ui/Spinner'
+import TopProgress from '../ui/TopProgress'
+import useAfterDelay from '../../hooks/useAfterDelay'
 
-export function FullPageLoader() {
+export function FullPageLoader({ message = 'Loading your dashboard…' }) {
+  const slow = useAfterDelay(5000)
   return (
-    <div role="status" className="grid min-h-svh place-items-center">
-      <div className="flex flex-col items-center gap-5">
+    <div role="status" className="grid min-h-svh place-items-center px-6">
+      <TopProgress active />
+      <div className="flex max-w-xs flex-col items-center gap-5 text-center">
         <div className="animate-pop">
           <Logo size="lg" />
         </div>
-        <div className="h-1 w-32 overflow-hidden rounded-full bg-ink-100">
-          <div className="skeleton h-full w-full !rounded-full !bg-brand-300" />
+        <div className="flex items-center gap-2.5 text-[15px] font-semibold text-ink-700">
+          <Spinner size={20} className="text-brand-600" />
+          {message}
         </div>
-        <span className="sr-only">Loading…</span>
+        {slow && (
+          <p className="animate-pop text-sm text-ink-500">
+            Still working on it. The server can take a few seconds to wake up, so this is normal if it has been idle.
+          </p>
+        )}
       </div>
     </div>
   )
